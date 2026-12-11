@@ -391,7 +391,7 @@ public class AppointmentService {
                     AppointmentStatus.RECRUITING
             );
         }
-        // 빈자리가 생겼다. Redis 입장권 자리는 이 트랜잭션이 커밋된 뒤에 돌려준다(#612).
+        // 빈자리가 생겼다. Redis 입장권 키는 이 트랜잭션이 커밋된 뒤에 지운다(#612).
         eventPublisher.publishEvent(new AppointmentMemberLeftEvent(appointmentId, memberId));
     }
 

@@ -233,6 +233,7 @@ public MemberResponse createMember(MemberCreateRequest request) {
 | 탐색 목록 캐시      | `explore:list:v1:{event\|place}:{조건 해시}` |
 | 약속 참여 남은 자리 | `appointment:{appointmentId}:seats`          |
 | 약속 참여 자리 명단 | `appointment:{appointmentId}:members`        |
+| 약속 참여 반환 순번 | `appointment:{appointmentId}:release-seq`    |
 
 약속 참여 키의 `{appointmentId}`는 실제 중괄호입니다. Redis 클러스터의 해시 태그라서
 같은 약속의 두 키가 같은 슬롯에 놓이고, 둘을 함께 다루는 Lua가 클러스터에서도 동작합니다.

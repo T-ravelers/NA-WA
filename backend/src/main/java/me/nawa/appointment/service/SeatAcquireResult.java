@@ -3,7 +3,7 @@ package me.nawa.appointment.service;
 /** 참여 전에 Redis에서 자리를 확인·차감한 결과다. */
 public enum SeatAcquireResult {
 
-    /** 자리 하나를 이 회원 몫으로 뺐다. DB 처리가 실패하면 돌려줘야 한다. */
+    /** 자리 하나를 이 회원 몫으로 뺐다. DB 처리가 실패하면 키를 지워야 한다. */
     ACQUIRED,
 
     /** 남은 자리가 없다. DB에 가지 않고 거절한다. */
