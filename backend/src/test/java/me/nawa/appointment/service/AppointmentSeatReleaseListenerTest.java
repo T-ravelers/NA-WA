@@ -52,25 +52,25 @@ class AppointmentSeatReleaseListenerTest {
     void releasesTheSeat_afterCommit() {
         leaving.leave();
 
-        verify(seatGate).release(101L, 7L);
+        verify(seatGate).invalidate(101L);
     }
 
     @Test
     void keepsTheSeat_whenTheLeaveRollsBack() {
         assertThrows(IllegalStateException.class, () -> leaving.leaveThenFail());
 
-        verify(seatGate, never()).release(any(), any());
+        verify(seatGate, never()).invalidate(any());
     }
 
     /** 여정에서 약속 항목을 지울 때처럼 바깥 트랜잭션 안에서 나가면 바깥이 커밋돼야 돌려준다. */
     @Test
     void releasesTheSeat_onlyWhenTheOuterTransactionCommits() {
         outerWork.leaveInside();
-        verify(seatGate).release(101L, 7L);
+        verify(seatGate).invalidate(101L);
 
         reset(seatGate);
         assertThrows(IllegalStateException.class, () -> outerWork.leaveInsideThenFail());
-        verify(seatGate, never()).release(any(), any());
+        verify(seatGate, never()).invalidate(any());
     }
 
     @Configuration

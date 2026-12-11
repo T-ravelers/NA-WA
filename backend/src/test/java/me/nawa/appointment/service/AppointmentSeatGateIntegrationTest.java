@@ -135,38 +135,34 @@ class AppointmentSeatGateIntegrationTest {
         assertEquals(6, members().size());
     }
 
+    /** 자리가 비면 키를 지운다. 다음 요청은 그때의 DB로 다시 채운다. */
     @Test
-    void release_returnsTheSeatOnlyOnce() {
+    void invalidate_deletesTheKeys_andTheNextRequestRefillsFromTheDatabase() {
         gate.tryAcquire(appointmentId, 1L);
 
-        gate.release(appointmentId, 1L);
-        gate.release(appointmentId, 1L);
-
-        assertEquals("5", redisTemplate.opsForValue().get(gate.seatsKey(appointmentId)));
-        assertEquals(Set.of("900"), members());
-    }
-
-    /** 자리를 가진 적 없는 회원을 돌려줘도 숫자가 늘지 않는다. */
-    @Test
-    void release_ignoresMembersWithoutASeat() {
-        gate.tryAcquire(appointmentId, 1L);
-
-        gate.release(appointmentId, 2L);
-
-        assertEquals("4", redisTemplate.opsForValue().get(gate.seatsKey(appointmentId)));
-    }
-
-    /** 키가 없을 때 돌려주면 아무것도 만들지 않는다. 다음 요청이 DB를 보고 채운다. */
-    @Test
-    void release_doesNothing_whenKeysAreMissing() {
-        gate.release(appointmentId, 1L);
+        gate.invalidate(appointmentId);
 
         assertEquals(Boolean.FALSE, redisTemplate.hasKey(gate.seatsKey(appointmentId)));
+        assertEquals(Boolean.FALSE, redisTemplate.hasKey(gate.membersKey(appointmentId)));
+
+        // DB에는 방장만 ACTIVE다(회원 1의 참여는 커밋되지 않았다고 본다).
+        assertEquals(SeatAcquireResult.ACQUIRED, gate.tryAcquire(appointmentId, 2L));
+        assertEquals("4", redisTemplate.opsForValue().get(gate.seatsKey(appointmentId)));
+        assertEquals(Set.of("900", "2"), members());
+    }
+
+    /** 키가 없어도 반환 순번은 오른다. 그 사이 DB를 읽던 초기화가 다시 읽게 하기 위해서다. */
+    @Test
+    void invalidate_bumpsTheReleaseSequence_evenWhenKeysAreMissing() {
+        gate.invalidate(appointmentId);
+
+        assertEquals(Boolean.FALSE, redisTemplate.hasKey(gate.seatsKey(appointmentId)));
+        assertEquals("1", redisTemplate.opsForValue().get(gate.releaseSeqKey(appointmentId)));
     }
 
     /**
-     * 처음 채우려고 DB를 읽은 직후 취소가 커밋되고 자리 반환이 먼저 실행된 경우다. 반환할 키가 아직
-     * 없으므로 반환 순번만 오르고, 초기화는 그것을 보고 다시 읽는다. 취소 전 인원(정원 2·참여 2)으로
+     * 처음 채우려고 DB를 읽은 직후 취소가 커밋되고 키 지우기가 먼저 실행된 경우다. 지울 키는 아직
+     * 없지만 반환 순번이 오르고, 초기화는 그것을 보고 다시 읽는다. 취소 전 인원(정원 2·참여 2)으로
      * 채우면 빈자리가 활동 끝까지 매진으로 남는다.
      */
     @Test
@@ -180,8 +176,8 @@ class AppointmentSeatGateIntegrationTest {
         List<AppointmentMember> afterCancel = members(900L);
         when(appointmentMapper.findActiveMembersByAppointmentId(appointmentId))
                 .thenAnswer(invocation -> {
-                    // 첫 읽기 직후 회원 1의 취소가 커밋되고 반환이 실행된다.
-                    gate.release(appointmentId, 1L);
+                    // 첫 읽기 직후 회원 1의 취소가 커밋되고 키 지우기가 실행된다.
+                    gate.invalidate(appointmentId);
                     return beforeCancel;
                 })
                 .thenReturn(afterCancel);
@@ -193,11 +189,10 @@ class AppointmentSeatGateIntegrationTest {
 
     /**
      * 마지막 한 자리에서 같은 회원의 요청 A가 자리를 빼고, 요청 B는 "이미 보유"로 DB에 간다. B가 먼저
-     * 참여를 확정하고 A가 실패해도 그 자리는 B의 것이라 돌려주지 않는다. 돌려주면 정원이 찼는데도
-     * 다음 회원이 입장권을 통과해 DB 잠금을 잡고 실패한다.
+     * 참여를 확정하고 A가 실패하면 A는 키를 지우고, 다음 회원은 B가 확정된 DB로 다시 채워 매진을 받는다.
      */
     @Test
-    void join_doesNotReturnTheSeatTakenByAnotherRequestOfTheSameMember() {
+    void join_keepsFull_whenTheSameMembersOtherRequestCommitsFirst() {
         AtomicReference<List<AppointmentMember>> active = new AtomicReference<>(members(900L));
         when(appointmentMapper.findAppointmentById(appointmentId)).thenReturn(Appointment.builder()
                 .appointmentId(appointmentId)
@@ -209,7 +204,7 @@ class AppointmentSeatGateIntegrationTest {
 
         AppointmentService appointmentService = mock(AppointmentService.class);
         AppointmentJoinService joinService =
-                new AppointmentJoinService(gate, appointmentService, appointmentMapper);
+                new AppointmentJoinService(gate, appointmentService);
         AppointmentJoinRequest request = new AppointmentJoinRequest();
         request.setTripId(42L);
         when(appointmentService.joinAppointment(7L, appointmentId, request)).thenAnswer(invocation -> {
@@ -220,6 +215,53 @@ class AppointmentSeatGateIntegrationTest {
         });
 
         assertThrows(BusinessException.class, () -> joinService.join(7L, appointmentId, request));
+
+        assertEquals(SeatAcquireResult.FULL, gate.tryAcquire(appointmentId, 8L));
+        assertEquals("0", redisTemplate.opsForValue().get(gate.seatsKey(appointmentId)));
+    }
+
+    /**
+     * 같은 회원의 요청 A가 자리를 빼고 B는 "이미 보유"로 DB에 간 뒤, A가 먼저 실패한 경우다. 이때 B는 아직
+     * 커밋 전이라 A는 B가 그 자리를 쓸지 알 수 없다. 키를 지워 두면 B가 확정된 뒤 다음 회원이 DB로 다시
+     * 채워 매진을 받는다.
+     */
+    @Test
+    void join_keepsFull_whenTheEarlierRequestFailsBeforeTheSameMembersOtherRequestCommits() {
+        AtomicReference<List<AppointmentMember>> active = new AtomicReference<>(members(900L));
+        givenCapacity(2, active);
+
+        AppointmentService appointmentService = mock(AppointmentService.class);
+        AppointmentJoinService joinService = new AppointmentJoinService(gate, appointmentService);
+        AppointmentJoinRequest request = new AppointmentJoinRequest();
+        request.setTripId(42L);
+        when(appointmentService.joinAppointment(7L, appointmentId, request)).thenAnswer(invocation -> {
+            // B가 입장권(이미 보유)을 통과한 뒤, A가 B보다 먼저 실패한다.
+            assertEquals(SeatAcquireResult.ALREADY_HOLDING, gate.tryAcquire(appointmentId, 7L));
+            throw new BusinessException(AppointmentErrorCode.JOIN_NOT_AVAILABLE);
+        });
+
+        assertThrows(BusinessException.class, () -> joinService.join(7L, appointmentId, request));
+        active.set(members(900L, 7L));  // B가 참여를 확정한다.
+
+        assertEquals(SeatAcquireResult.FULL, gate.tryAcquire(appointmentId, 8L));
+        assertEquals("0", redisTemplate.opsForValue().get(gate.seatsKey(appointmentId)));
+    }
+
+    /**
+     * 취소가 커밋된 뒤 키 지우기가 실행되기 전에 같은 회원이 재참여한 경우다. 재참여는 "이미 보유"로
+     * 통과해 확정되고, 늦게 실행된 지우기는 키를 지울 뿐이라 다음 회원은 재참여가 반영된 DB로 매진을 받는다.
+     */
+    @Test
+    void lateInvalidation_afterRejoin_keepsFull() {
+        AtomicReference<List<AppointmentMember>> active = new AtomicReference<>(members(900L));
+        givenCapacity(2, active);
+        assertEquals(SeatAcquireResult.ACQUIRED, gate.tryAcquire(appointmentId, 7L));
+        active.set(members(900L, 7L));
+
+        active.set(members(900L));  // 회원 7의 취소가 커밋된다. 지우기는 아직 실행되지 않았다.
+        assertEquals(SeatAcquireResult.ALREADY_HOLDING, gate.tryAcquire(appointmentId, 7L));
+        active.set(members(900L, 7L));  // 재참여가 확정된다.
+        gate.invalidate(appointmentId);  // 취소의 지우기가 늦게 실행된다.
 
         assertEquals(SeatAcquireResult.FULL, gate.tryAcquire(appointmentId, 8L));
         assertEquals("0", redisTemplate.opsForValue().get(gate.seatsKey(appointmentId)));
@@ -248,6 +290,16 @@ class AppointmentSeatGateIntegrationTest {
                 activeMemberIds.stream()
                         .map(id -> AppointmentMember.builder().memberId(id).build())
                         .toList());
+    }
+
+    private void givenCapacity(int maxMembers, AtomicReference<List<AppointmentMember>> active) {
+        when(appointmentMapper.findAppointmentById(appointmentId)).thenReturn(Appointment.builder()
+                .appointmentId(appointmentId)
+                .maxMembers(maxMembers)
+                .activityEndAt(LocalDateTime.now().plusHours(3))
+                .build());
+        when(appointmentMapper.findActiveMembersByAppointmentId(appointmentId))
+                .thenAnswer(invocation -> active.get());
     }
 
     private static List<AppointmentMember> members(Long... memberIds) {

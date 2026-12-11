@@ -1,10 +1,8 @@
 package me.nawa.appointment.service;
 
-import me.nawa.appointment.domain.AppointmentMember;
 import me.nawa.appointment.dto.request.AppointmentJoinRequest;
 import me.nawa.appointment.dto.response.AppointmentMemberResponse;
 import me.nawa.appointment.exception.AppointmentErrorCode;
-import me.nawa.appointment.mapper.AppointmentMapper;
 import me.nawa.common.exception.BusinessException;
 import me.nawa.common.exception.CommonErrorCode;
 import org.junit.jupiter.api.Test;
@@ -12,8 +10,6 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-
-import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -41,9 +37,6 @@ class AppointmentJoinServiceTest {
     @Mock
     private AppointmentService appointmentService;
 
-    @Mock
-    private AppointmentMapper appointmentMapper;
-
     @InjectMocks
     private AppointmentJoinService joinService;
 
@@ -58,7 +51,7 @@ class AppointmentJoinServiceTest {
 
         assertEquals(AppointmentErrorCode.JOIN_NOT_AVAILABLE, exception.getErrorCode());
         verifyNoInteractions(appointmentService);
-        verify(seatGate, never()).release(any(), any());
+        verify(seatGate, never()).invalidate(any());
     }
 
     @Test
@@ -68,39 +61,23 @@ class AppointmentJoinServiceTest {
         when(appointmentService.joinAppointment(MEMBER_ID, APPOINTMENT_ID, request)).thenReturn(joined);
 
         assertSame(joined, joinService.join(MEMBER_ID, APPOINTMENT_ID, request));
-        verify(seatGate, never()).release(any(), any());
+        verify(seatGate, never()).invalidate(any());
     }
 
-    /** 잔액 부족처럼 트랜잭션이 롤백되면 이번에 뺀 자리를 돌려주고 같은 오류를 그대로 던진다. */
+    /** 잔액 부족처럼 트랜잭션이 롤백되면 키를 지워 다음 요청이 DB로 다시 채우게 하고, 같은 오류를 그대로 던진다. */
     @Test
-    void join_releasesTheAcquiredSeat_whenTheDatabaseFails() {
+    void join_invalidatesSeats_whenTheDatabaseFails() {
         BusinessException failure = new BusinessException(CommonErrorCode.INVALID_INPUT);
         when(seatGate.tryAcquire(APPOINTMENT_ID, MEMBER_ID)).thenReturn(SeatAcquireResult.ACQUIRED);
         when(appointmentService.joinAppointment(MEMBER_ID, APPOINTMENT_ID, request)).thenThrow(failure);
 
         assertSame(failure, assertThrows(BusinessException.class,
                 () -> joinService.join(MEMBER_ID, APPOINTMENT_ID, request)));
-        verify(seatGate).release(APPOINTMENT_ID, MEMBER_ID);
+        verify(seatGate).invalidate(APPOINTMENT_ID);
     }
 
-    /**
-     * 같은 회원이 겹쳐 눌러 다른 요청이 이미 참여를 확정했으면, 자리를 뺀 요청이 실패해도 그 자리는
-     * 확정된 참여의 것이라 돌려주지 않는다.
-     */
-    @Test
-    void join_keepsTheSeat_whenAnotherRequestOfTheSameMemberAlreadyJoined() {
-        when(seatGate.tryAcquire(APPOINTMENT_ID, MEMBER_ID)).thenReturn(SeatAcquireResult.ACQUIRED);
-        when(appointmentService.joinAppointment(MEMBER_ID, APPOINTMENT_ID, request))
-                .thenThrow(new BusinessException(AppointmentErrorCode.ALREADY_JOINED));
-        when(appointmentMapper.findActiveMembersByAppointmentId(APPOINTMENT_ID))
-                .thenReturn(List.of(AppointmentMember.builder().memberId(MEMBER_ID).build()));
 
-        assertThrows(BusinessException.class,
-                () -> joinService.join(MEMBER_ID, APPOINTMENT_ID, request));
-        verify(seatGate, never()).release(any(), any());
-    }
-
-    /** 이미 가진 자리나 입장권을 쓰지 못한 요청은 이번에 뺀 것이 없어 돌려주지 않는다. */
+    /** 이미 가진 자리나 입장권을 쓰지 못한 요청은 이번에 뺀 것이 없어 키를 건드리지 않는다. */
     @Test
     void join_doesNotRelease_whenNothingWasDeducted() {
         when(appointmentService.joinAppointment(MEMBER_ID, APPOINTMENT_ID, request))
@@ -113,7 +90,7 @@ class AppointmentJoinServiceTest {
             assertThrows(BusinessException.class,
                     () -> joinService.join(MEMBER_ID, APPOINTMENT_ID, request));
         }
-        verify(seatGate, never()).release(any(), any());
+        verify(seatGate, never()).invalidate(any());
     }
 
     /** Redis를 쓸 수 없으면 지금처럼 DB만으로 처리한다. */

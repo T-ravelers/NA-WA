@@ -31,6 +31,11 @@ import java.util.Objects;
  * 잠그고 자리를 다시 확인한다. 그래서 여기 숫자가 틀려도 정원은 넘지 않는다. 틀렸을 때의 최악은
  * 자리가 있는데 거절하는 것이고, 그 어긋남은 Redis와 DB를 대조하는 작업이 바로잡는다.
  *
+ * <p><b>자리가 비면 숫자를 고치지 않고 키를 지운다.</b> 집합에는 회원 번호만 있어, 같은 회원의 요청이
+ * 겹치거나(중복 클릭, 취소 직후 재참여) 할 때 비는 자리가 지금 실패·취소한 요청의 것인지 같은 회원의
+ * 다른 요청이 쓰는 것인지 구분할 수 없다. 그래서 1을 더하는 대신 키를 지우고, 다음 요청이 그때의 DB로
+ * 다시 채우게 한다.
+ *
  * <p>Redis를 쓸 수 없으면 예외 대신 {@link SeatAcquireResult#UNAVAILABLE}을 돌려준다. 문지기
  * 하나 때문에 참여 전체가 막히면 안 된다.
  *
@@ -60,7 +65,7 @@ public class AppointmentSeatGate {
     );
 
     // 자리 키가 이미 있으면 다른 요청이 먼저 채운 것이다(0). DB를 읽기 전에 기억한 반환 순번이
-    // 바뀌었으면 읽는 사이 취소가 커밋된 것이라 읽은 값이 낡았다(-2). 둘 다 아니면 채운다(1).
+    // 바뀌었으면 읽는 사이 자리가 비어 키가 지워진 것이라 읽은 값이 낡았다(-2). 둘 다 아니면 채운다(1).
     // 자리 키가 만료된 뒤 남은 예전 집합은 지운다.
     private static final DefaultRedisScript<Long> INIT_SCRIPT = new DefaultRedisScript<>(
             "if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end "
@@ -76,20 +81,13 @@ public class AppointmentSeatGate {
             Long.class
     );
 
-    // 집합에서 실제로 빠졌을 때만 되돌린다. 같은 회원을 두 번 돌려줘도 한 번만 늘어난다.
-    // 자리 키가 없으면 돌려줄 곳이 없으므로 반환 순번만 올린다. 그 사이 DB를 읽던 초기화는 순번이
-    // 바뀐 것을 보고 다시 읽는다 — 그러지 않으면 취소 전 인원으로 채워 빈자리가 매진으로 남는다.
-    private static final DefaultRedisScript<Long> RELEASE_SCRIPT = new DefaultRedisScript<>(
-            "if redis.call('EXISTS', KEYS[1]) == 0 then "
+    // 두 키를 지우고 반환 순번을 올린다. 그 사이 DB를 읽던 초기화는 순번이 바뀐 것을 보고 다시
+    // 읽는다 — 그러지 않으면 자리가 비기 전 인원으로 채워 빈자리가 매진으로 남는다.
+    private static final DefaultRedisScript<Long> INVALIDATE_SCRIPT = new DefaultRedisScript<>(
+            "redis.call('DEL', KEYS[1], KEYS[2]) "
                     + "redis.call('INCR', KEYS[3]) "
-                    + "redis.call('PEXPIRE', KEYS[3], ARGV[2]) "
-                    + "return 0 "
-                    + "end "
-                    + "if redis.call('SREM', KEYS[2], ARGV[1]) == 1 then "
-                    + "redis.call('INCR', KEYS[1]) "
-                    + "return 1 "
-                    + "end "
-                    + "return 0",
+                    + "redis.call('PEXPIRE', KEYS[3], ARGV[1]) "
+                    + "return 1",
             Long.class
     );
 
@@ -157,19 +155,20 @@ public class AppointmentSeatGate {
     }
 
     /**
-     * 이 회원 몫의 자리를 돌려준다. 실패해도 던지지 않는다 — 돌려주지 못한 자리는 "자리가 있는데
-     * 거절"로만 남고, 대조 작업이 바로잡는다.
+     * 자리가 비었을 때(참여 실패, 참여 취소) 이 약속의 키를 지운다. 다음 요청이 그때의 DB로 다시 채운다.
+     *
+     * <p>실패해도 던지지 않는다 — 지우지 못한 자리는 "자리가 있는데 거절"로만 남고, 대조 작업이
+     * 바로잡는다.
      */
-    public void release(Long appointmentId, Long memberId) {
+    public void invalidate(Long appointmentId) {
         try {
             redisTemplate.execute(
-                    RELEASE_SCRIPT,
+                    INVALIDATE_SCRIPT,
                     keys(appointmentId),
-                    String.valueOf(memberId),
                     String.valueOf(RELEASE_SEQ_TTL.toMillis())
             );
         } catch (RuntimeException exception) {
-            log.warn("Failed to release an appointment seat in Redis. appointmentId={}",
+            log.warn("Failed to invalidate appointment seats in Redis. appointmentId={}",
                     appointmentId, exception);
         }
     }

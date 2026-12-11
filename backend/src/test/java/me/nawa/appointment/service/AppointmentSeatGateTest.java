@@ -127,11 +127,11 @@ class AppointmentSeatGateTest {
     }
 
     @Test
-    void release_swallowsRedisFailure() {
+    void invalidate_swallowsRedisFailure() {
         when(redisTemplate.execute(any(RedisScript.class), anyList(), any(Object[].class)))
                 .thenThrow(new RedisConnectionFailureException("down"));
 
-        assertDoesNotThrow(() -> gate.release(101L, 7L));
+        assertDoesNotThrow(() -> gate.invalidate(101L));
     }
 
     @Test
