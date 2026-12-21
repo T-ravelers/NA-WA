@@ -316,6 +316,18 @@ describe('JourneyCreateView', () => {
     expect(router.currentRoute.value.fullPath).toBe('/journeys/new')
   })
 
+  it('explains the rejection when the dates overlap another journey', async () => {
+    const { NormalizedApiError } = await import('@/shared/api/apiError')
+    createJourney.mockRejectedValue(new NormalizedApiError('JOURNEY-013', 409, 'date overlap'))
+    const { wrapper, router } = await mountView()
+
+    wrapper.findComponent(JourneyCreateForm).vm.$emit('submit', input)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('You already have a journey on these dates.')
+    expect(router.currentRoute.value.fullPath).toBe('/journeys/new')
+  })
+
   it('falls back to the common error message for an untranslated API code', async () => {
     const { NormalizedApiError } = await import('@/shared/api/apiError')
     createJourney.mockRejectedValue(new NormalizedApiError('COMMON-001', 400, 'invalid input'))
