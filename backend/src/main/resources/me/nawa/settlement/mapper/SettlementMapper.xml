@@ -189,13 +189,17 @@
         LIMIT 1
     </select>
 
+    <!-- 탈퇴 회원은 뺀다. 끝난 약속의 참가 행은 탈퇴 뒤에도 ACTIVE로 남는데, 후보로 두면
+         닫힌 지갑으로 갚을 수 없는 몫이 생겨 정산이 끝나지 않는다(#256). -->
     <select id="findActiveMembers" resultType="me.nawa.settlement.domain.SettlementMember">
-        SELECT appointment_member_id, member_id
-        FROM appointment_members
-        WHERE appointment_id = #{appointmentId}
-          AND membership_status = 'ACTIVE'
-          AND deleted_at IS NULL
-        ORDER BY appointment_member_id
+        SELECT am.appointment_member_id, am.member_id
+        FROM appointment_members am
+        JOIN members m ON m.member_id = am.member_id
+        WHERE am.appointment_id = #{appointmentId}
+          AND am.membership_status = 'ACTIVE'
+          AND am.deleted_at IS NULL
+          AND m.member_status &lt;&gt; 'WITHDRAWN'
+        ORDER BY am.appointment_member_id
     </select>
 
     <select id="findByIdForUpdate" resultType="me.nawa.settlement.domain.Settlement">

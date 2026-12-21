@@ -3,6 +3,7 @@ package me.nawa.settlement.mapper;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -421,6 +422,48 @@ class SettlementMapperIntegrationTest {
                     + "WHERE s.source_transfer_id = ?",
                 fixture.transferId()
             );
+            jdbcTemplate.update(
+                "DELETE FROM appointment_members WHERE appointment_member_id = ?",
+                guestAppointmentMemberId
+            );
+            jdbcTemplate.update("DELETE FROM members WHERE member_id = ?", guestMemberId);
+            deleteFixture(fixture);
+        }
+    }
+
+    /**
+     * 탈퇴한 회원은 새 정산의 구성원 후보에서 빠진다.
+     *
+     * 끝난 약속의 참가 행은 탈퇴 뒤에도 {@code ACTIVE}로 남는다. 후보에 남겨 두면 탈퇴 회원이
+     * 새 정산의 지급자가 되고, 그 몫은 닫힌 지갑으로 갚을 수 없어 정산이 영영 끝나지 않는다(#256).
+     */
+    @Test
+    void findActiveMembers_withdrawnMember_isNotACandidate() {
+        Fixture fixture = createFixture();
+        long guestMemberId = 0L;
+        long guestAppointmentMemberId = 0L;
+        try {
+            guestMemberId = insert("members", "member_id", Map.of(
+                "display_name", "settlement-it-" + UUID.randomUUID()
+            ));
+            guestAppointmentMemberId = insert("appointment_members", "appointment_member_id", Map.of(
+                "appointment_id", fixture.appointmentId(),
+                "member_id", guestMemberId,
+                "membership_status", "ACTIVE"
+            ));
+            long guest = guestAppointmentMemberId;
+
+            assertTrue(mapper.findActiveMembers(fixture.appointmentId()).stream()
+                .anyMatch(member -> member.getAppointmentMemberId() == guest));
+
+            jdbcTemplate.update(
+                "UPDATE members SET member_status = 'WITHDRAWN' WHERE member_id = ?",
+                guestMemberId
+            );
+
+            assertTrue(mapper.findActiveMembers(fixture.appointmentId()).stream()
+                .noneMatch(member -> member.getAppointmentMemberId() == guest));
+        } finally {
             jdbcTemplate.update(
                 "DELETE FROM appointment_members WHERE appointment_member_id = ?",
                 guestAppointmentMemberId
