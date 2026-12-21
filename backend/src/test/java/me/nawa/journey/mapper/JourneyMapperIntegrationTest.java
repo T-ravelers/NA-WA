@@ -830,9 +830,9 @@ class JourneyMapperIntegrationTest {
 
     @Test
     void existsOverlappingJourney_countsBoundaryDayAndSkipsDeletedSelfAndOthers() {
-        String marker = "journey-overlap-" + UUID.randomUUID();
+        String marker = "j-ovl-" + UUID.randomUUID();
         long memberId = insertMember(marker);
-        long otherMemberId = insertMember(marker + "-other");
+        long otherMemberId = insertMember(marker + "-o");
         try {
             long tripId = insertTrip(
                 memberId, marker,
@@ -881,7 +881,7 @@ class JourneyMapperIntegrationTest {
     @Test
     void createJourney_concurrentOverlappingRequestsOfSameMemberCreateOnlyOne()
         throws Exception {
-        String marker = "journey-overlap-race-" + UUID.randomUUID();
+        String marker = "j-race-" + UUID.randomUUID();
         long memberId = insertMember(marker);
         JourneyService service = new JourneyService(mapper, null);
         ExecutorService executor = Executors.newFixedThreadPool(2);
