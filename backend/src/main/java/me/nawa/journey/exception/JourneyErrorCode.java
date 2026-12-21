@@ -79,6 +79,12 @@ public enum JourneyErrorCode implements ErrorCode {
         HttpStatus.BAD_REQUEST,
         "JOURNEY-012",
         "방문 날짜가 항목의 운영 기간을 벗어났습니다."
+    ),
+
+    JOURNEY_DATE_OVERLAP(
+        HttpStatus.CONFLICT,
+        "JOURNEY-013",
+        "다른 Journey와 기간이 겹칩니다."
     );
 
     private final HttpStatus status;

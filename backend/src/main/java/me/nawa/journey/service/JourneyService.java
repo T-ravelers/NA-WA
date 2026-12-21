@@ -43,6 +43,7 @@ import me.nawa.journey.exception.JourneyErrorCode;
 import me.nawa.journey.mapper.JourneyMapper;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -59,13 +60,22 @@ public class JourneyService {
     private final JourneyMapper journeyMapper;
     private final AppointmentService appointmentService;
 
-    @Transactional
+    // 기간 겹침 판정은 회원 행 잠금 뒤에 커밋된 최신 여정을 읽어야 한다. REPEATABLE READ는
+    // 첫 일반 조회 시점에 스냅샷을 고정하므로, 잠금 앞에 조회가 하나라도 생기면 같은 회원의
+    // 동시 요청이 앞 요청의 새 여정을 못 본 채 통과한다. 그래서 격리 수준을 명시한다.
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public JourneyResponse createJourney(
         Long memberId,
         JourneyCreateRequest request
     ) {
         validateMemberId(memberId);
         validateRequest(request);
+        rejectOverlappingPeriod(
+            memberId,
+            request.getStartDate(),
+            request.getEndDate(),
+            null
+        );
 
         Journey journey = Journey.builder()
             .memberId(memberId)
@@ -91,7 +101,8 @@ public class JourneyService {
         return toResponse(journey, regions);
     }
 
-    @Transactional
+    // createJourney와 같은 이유로 READ COMMITTED다.
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public JourneyResponse updateJourney(
         Long memberId,
         Long tripId,
@@ -101,6 +112,18 @@ public class JourneyService {
         validateUpdateRequest(request);
 
         Journey journey = findOwnedJourneyForUpdate(memberId, tripId);
+        // 기간이 그대로면 보지 않는다. 규칙이 생기기 전에 겹쳐 저장된 여정도 제목·예산은
+        // 고칠 수 있어야 한다. 잠금은 여정 행 다음에 회원 행 순서다 — 약속 참여도 여정 행을
+        // 먼저 잠근 뒤 회원을 참조하는 행을 넣으므로, 순서를 뒤집으면 서로를 기다린다.
+        if (!request.getStartDate().equals(journey.getStartDate())
+            || !request.getEndDate().equals(journey.getEndDate())) {
+            rejectOverlappingPeriod(
+                memberId,
+                request.getStartDate(),
+                request.getEndDate(),
+                tripId
+            );
+        }
         if (journeyMapper.hasJourneyItemsOutsideRange(
             tripId,
             request.getStartDate(),
@@ -373,6 +396,26 @@ public class JourneyService {
             throw new BusinessException(JourneyErrorCode.JOURNEY_FORBIDDEN);
         }
         return journey;
+    }
+
+    // 한 회원의 여정은 기간이 하루도 겹치지 않는다. 같은 날 일정이 한 여정에 모여야
+    // 약속 시간 겹침도 그 여정 안에서만 보면 된다. 회원 행을 먼저 잠가 같은 회원의
+    // 동시 요청이 서로의 새 여정을 못 본 채 함께 통과하지 않게 한다.
+    private void rejectOverlappingPeriod(
+        Long memberId,
+        LocalDate startDate,
+        LocalDate endDate,
+        Long excludeTripId
+    ) {
+        journeyMapper.findMemberIdForUpdate(memberId);
+        if (journeyMapper.existsOverlappingJourney(
+            memberId,
+            startDate,
+            endDate,
+            excludeTripId
+        )) {
+            throw new BusinessException(JourneyErrorCode.JOURNEY_DATE_OVERLAP);
+        }
     }
 
     private Journey findOwnedJourneyForUpdate(Long memberId, Long tripId) {
