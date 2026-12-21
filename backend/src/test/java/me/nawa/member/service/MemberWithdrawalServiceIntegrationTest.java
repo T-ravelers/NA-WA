@@ -76,12 +76,16 @@ class MemberWithdrawalServiceIntegrationTest {
         sqlSessionFactory.getConfiguration().addMapper(WalletMapper.class);
         SqlSessionTemplate sqlSessionTemplate = new SqlSessionTemplate(sqlSessionFactory);
 
+        MemberWithdrawalMapper withdrawalMapper = sqlSessionTemplate.getMapper(MemberWithdrawalMapper.class);
+        WalletMapper walletMapper = sqlSessionTemplate.getMapper(WalletMapper.class);
+        // 두 단계가 이 테스트의 롤백 트랜잭션 하나 안에서 돈다. 단계별 트랜잭션은 교착 테스트가 본다
         service = new MemberWithdrawalServiceImpl(
-            sqlSessionTemplate.getMapper(MemberWithdrawalMapper.class),
-            sqlSessionTemplate.getMapper(WalletMapper.class)
+            withdrawalMapper,
+            walletMapper,
+            new MemberWithdrawalTransactions(withdrawalMapper, walletMapper)
         );
         memberMapper = sqlSessionTemplate.getMapper(MemberMapper.class);
-        // 서비스의 @Transactional(isolation = READ_COMMITTED)과 같은 조건이다
+        // 1단계 closeWallet의 @Transactional(isolation = READ_COMMITTED)과 같은 조건이다
         transactionTemplate = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
         transactionTemplate.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         jdbcTemplate = new JdbcTemplate(dataSource);
@@ -123,7 +127,7 @@ class MemberWithdrawalServiceIntegrationTest {
                 memberId
             );
             assertEquals("WITHDRAWN", member.get("member_status"));
-            assertEquals(MemberWithdrawalServiceImpl.WITHDRAWN_DISPLAY_NAME, member.get("display_name"));
+            assertEquals(MemberWithdrawalTransactions.WITHDRAWN_DISPLAY_NAME, member.get("display_name"));
             assertEquals(null, member.get("profile_image_url"));
             assertEquals(null, member.get("nationality_code"));
             assertEquals("CLOSED", queryString(
@@ -170,6 +174,21 @@ class MemberWithdrawalServiceIntegrationTest {
             createWallet(memberId, BigDecimal.ZERO);
 
             service.withdraw(memberId);
+            service.withdraw(memberId);
+
+            assertEquals("WITHDRAWN", queryString(
+                "SELECT member_status FROM members WHERE member_id = ?", memberId));
+        });
+    }
+
+    @Test
+    void withdraw_finishes_whenAnEarlierAttemptOnlyClosedTheWallet() {
+        inRollback(() -> {
+            long memberId = createMember();
+            long walletId = createWallet(memberId, BigDecimal.ZERO);
+            // 1단계(지갑 닫기)만 커밋되고 2단계(식별 정보 지우기)가 실패한 상태
+            jdbcTemplate.update("UPDATE wallets SET wallet_status = 'CLOSED' WHERE wallet_id = ?", walletId);
+
             service.withdraw(memberId);
 
             assertEquals("WITHDRAWN", queryString(
@@ -298,7 +317,7 @@ class MemberWithdrawalServiceIntegrationTest {
             assertEquals(0, memberMapper.completeOnboarding(
                 memberId, "Restored name", "KR", "en", "KRW"));
             assertEquals(0, memberMapper.markAsMerchant(memberId, "Restored shop"));
-            assertEquals(MemberWithdrawalServiceImpl.WITHDRAWN_DISPLAY_NAME, queryString(
+            assertEquals(MemberWithdrawalTransactions.WITHDRAWN_DISPLAY_NAME, queryString(
                 "SELECT display_name FROM members WHERE member_id = ?", memberId));
         });
     }

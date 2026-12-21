@@ -73,15 +73,20 @@
 
 ## 탈퇴가 바꾸는 것
 
-한 트랜잭션에서 다음을 모두 바꿉니다.
+트랜잭션 두 개로 나눠 바꿉니다. 1단계가 커밋된 뒤에 2단계가 시작됩니다. 나눈 이유는
+[동시성](#동시성)에 있습니다.
 
-| 대상 | 변경 |
-| --- | --- |
-| `members` | `member_status`를 `WITHDRAWN`으로, `display_name`을 `Former member`로, `profile_image_url`·`nationality_code`를 `NULL`로 바꿉니다 |
-| `wallets` | `wallet_status`를 `CLOSED`로 바꿉니다. `deleted_at`은 세팅하지 않습니다 |
-| `qr_payment_codes` | 회원 지갑으로 받는 `ACTIVE` QR을 `CANCELLED`로 바꿉니다 |
-| `social_accounts` | 행을 지웁니다 |
-| `push_subscriptions` | 행을 지웁니다 |
+| 단계 | 대상 | 변경 |
+| --- | --- | --- |
+| 1. 지갑 닫기 | `qr_payment_codes` | 회원 지갑으로 받는 `ACTIVE` QR을 `CANCELLED`로 바꿉니다 |
+| 1. 지갑 닫기 | `wallets` | `wallet_status`를 `CLOSED`로 바꿉니다. `deleted_at`은 세팅하지 않습니다 |
+| 2. 식별 정보 지우기 | `members` | `member_status`를 `WITHDRAWN`으로, `display_name`을 `Former member`로, `profile_image_url`·`nationality_code`를 `NULL`로 바꿉니다 |
+| 2. 식별 정보 지우기 | `social_accounts` | 행을 지웁니다 |
+| 2. 식별 정보 지우기 | `push_subscriptions` | 행을 지웁니다 |
+
+막는 항목은 1단계에서 판정합니다. 막히면 1단계가 아무것도 쓰지 않고 `409`로 끝납니다.
+1단계가 커밋되고 2단계가 실패하면 회원은 지갑만 닫힌 `ACTIVE` 상태로 남습니다. 돈은
+움직일 수 없고, 같은 `DELETE`를 다시 보내면 1단계를 다시 통과해 2단계로 이어집니다.
 
 원장(`wallet_ledger_entries`), 거래(`wallet_transfers`), 정산, 약속 참여, 후기는
 그대로 둡니다. 다른 회원의 화면에는 탈퇴한 회원이 `Former member`로 보입니다.
@@ -91,9 +96,17 @@
 
 ## 동시성
 
-탈퇴는 READ COMMITTED 트랜잭션에서 회원 행 → 가맹점 QR → 지갑 순서로 잠급니다.
-막는 항목은 잠그지 않고 읽습니다.
+1단계는 READ COMMITTED 트랜잭션에서 가맹점 QR → 지갑 순서로 잠그고, 막는 항목은 잠그지
+않고 읽습니다. 2단계는 회원 행만 잠급니다.
 
+- **회원 행과 지갑을 한 트랜잭션에서 함께 배타 잠금하지 않습니다.** 돈이 지갑을 거치는
+  경로는 회원 행을 공유 잠금으로 잡습니다. 정산 지급·QR 결제는 지갑을 잠근 뒤 거래를
+  INSERT할 때(`wallet_transfers.initiator_member_id` 외래키 검사), 약속 참여는 지갑을
+  잠그기 전에 참가 행을 INSERT할 때(`appointment_members.member_id` 외래키 검사) 잡습니다.
+  한 트랜잭션이 둘을 모두 배타 잠금하면 회원 먼저면 지급과, 지갑 먼저면 참여와 교착이
+  납니다. `MemberWithdrawalDeadlockIntegrationTest`가 두 경우를 재현하고,
+  `MemberWithdrawalServiceImplTest`는 바깥 `withdraw`에 `@Transactional`이 붙어 두 단계가
+  다시 합쳐지는 것을 막습니다.
 - **지갑을 닫는 것이 관문입니다.** 송금·QR 결제·보증금 예치는 지갑을 잠근 뒤 상태를
   다시 확인합니다. 탈퇴가 커밋된 뒤 도착한 돈은 닫힌 지갑에서 실패하고 돈이 움직이지
   않습니다.
