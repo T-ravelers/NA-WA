@@ -66,6 +66,12 @@ public class JourneyService {
     ) {
         validateMemberId(memberId);
         validateRequest(request);
+        rejectOverlappingPeriod(
+            memberId,
+            request.getStartDate(),
+            request.getEndDate(),
+            null
+        );
 
         Journey journey = Journey.builder()
             .memberId(memberId)
@@ -101,6 +107,18 @@ public class JourneyService {
         validateUpdateRequest(request);
 
         Journey journey = findOwnedJourneyForUpdate(memberId, tripId);
+        // 기간이 그대로면 보지 않는다. 규칙이 생기기 전에 겹쳐 저장된 여정도 제목·예산은
+        // 고칠 수 있어야 한다. 잠금은 여정 행 다음에 회원 행 순서다 — 약속 참여도 여정 행을
+        // 먼저 잠근 뒤 회원을 참조하는 행을 넣으므로, 순서를 뒤집으면 서로를 기다린다.
+        if (!request.getStartDate().equals(journey.getStartDate())
+            || !request.getEndDate().equals(journey.getEndDate())) {
+            rejectOverlappingPeriod(
+                memberId,
+                request.getStartDate(),
+                request.getEndDate(),
+                tripId
+            );
+        }
         if (journeyMapper.hasJourneyItemsOutsideRange(
             tripId,
             request.getStartDate(),
@@ -373,6 +391,26 @@ public class JourneyService {
             throw new BusinessException(JourneyErrorCode.JOURNEY_FORBIDDEN);
         }
         return journey;
+    }
+
+    // 한 회원의 여정은 기간이 하루도 겹치지 않는다. 같은 날 일정이 한 여정에 모여야
+    // 약속 시간 겹침도 그 여정 안에서만 보면 된다. 회원 행을 먼저 잠가 같은 회원의
+    // 동시 요청이 서로의 새 여정을 못 본 채 함께 통과하지 않게 한다.
+    private void rejectOverlappingPeriod(
+        Long memberId,
+        LocalDate startDate,
+        LocalDate endDate,
+        Long excludeTripId
+    ) {
+        journeyMapper.findMemberIdForUpdate(memberId);
+        if (journeyMapper.existsOverlappingJourney(
+            memberId,
+            startDate,
+            endDate,
+            excludeTripId
+        )) {
+            throw new BusinessException(JourneyErrorCode.JOURNEY_DATE_OVERLAP);
+        }
     }
 
     private Journey findOwnedJourneyForUpdate(Long memberId, Long tripId) {

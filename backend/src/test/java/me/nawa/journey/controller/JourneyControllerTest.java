@@ -202,6 +202,40 @@ class JourneyControllerTest {
     }
 
     @Test
+    void createJourney_returns409WhenPeriodOverlapsAnotherJourney()
+        throws Exception {
+        when(journeyService.createJourney(
+            eq(1L),
+            any(JourneyCreateRequest.class)
+        )).thenThrow(new BusinessException(
+            JourneyErrorCode.JOURNEY_DATE_OVERLAP
+        ));
+
+        String responseBody = mockMvc.perform(
+                post("/api/v1/journeys")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                        {
+                          "title": "Busan Trip",
+                          "startDate": "2026-08-22",
+                          "endDate": "2026-08-24"
+                        }
+                        """)
+            )
+            .andExpect(status().isConflict())
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8);
+
+        JsonNode body = objectMapper.readTree(responseBody);
+        assertFalse(body.path("success").asBoolean());
+        assertEquals(
+            "JOURNEY-013",
+            body.path("error").path("code").asText()
+        );
+    }
+
+    @Test
     void addJourneyItem_returns201WithApiResponse() throws Exception {
         JourneyItemResponse response = JourneyItemResponse.builder()
             .tripItemId(7L)

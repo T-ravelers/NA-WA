@@ -247,6 +247,120 @@ class JourneyServiceTest {
     }
 
     @Test
+    void createJourney_locksMemberAndChecksOverlapBeforeInsert() {
+        JourneyCreateRequest request = validRequest();
+
+        journeyService.createJourney(1L, request);
+
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(journeyMapper);
+        order.verify(journeyMapper).findMemberIdForUpdate(1L);
+        order.verify(journeyMapper).existsOverlappingJourney(
+            1L,
+            request.getStartDate(),
+            request.getEndDate(),
+            null
+        );
+        order.verify(journeyMapper).insertJourney(any(Journey.class));
+    }
+
+    @Test
+    void createJourney_rejectsPeriodOverlappingAnotherJourney() {
+        JourneyCreateRequest request = validRequest();
+        when(journeyMapper.existsOverlappingJourney(
+            1L,
+            request.getStartDate(),
+            request.getEndDate(),
+            null
+        )).thenReturn(true);
+
+        BusinessException exception = assertThrows(
+            BusinessException.class,
+            () -> journeyService.createJourney(1L, request)
+        );
+
+        assertEquals(
+            JourneyErrorCode.JOURNEY_DATE_OVERLAP,
+            exception.getErrorCode()
+        );
+        verify(journeyMapper, never()).insertJourney(any(Journey.class));
+        verify(journeyMapper, never()).insertRegions(anyList());
+    }
+
+    @Test
+    void updateJourney_skipsOverlapCheck_whenPeriodIsUnchanged() {
+        // 규칙 전에 겹쳐 저장된 여정도 제목·예산은 고칠 수 있어야 한다.
+        JourneyUpdateRequest request = validUpdateRequest();
+        when(journeyMapper.findJourneyByIdForUpdate(27L)).thenReturn(
+            ownedJourney(27L)
+        );
+        when(journeyMapper.updateJourney(any(Journey.class))).thenReturn(1);
+
+        journeyService.updateJourney(1L, 27L, request);
+
+        verify(journeyMapper, never()).findMemberIdForUpdate(any());
+        verify(journeyMapper, never()).existsOverlappingJourney(
+            any(), any(), any(), any()
+        );
+        verify(journeyMapper).updateJourney(any(Journey.class));
+    }
+
+    @Test
+    void updateJourney_rejectsChangedPeriodOverlappingAnotherJourney() {
+        JourneyUpdateRequest request = validUpdateRequest();
+        request.setEndDate(LocalDate.of(2026, 4, 5));
+        when(journeyMapper.findJourneyByIdForUpdate(28L)).thenReturn(
+            ownedJourney(28L)
+        );
+        when(journeyMapper.existsOverlappingJourney(
+            1L,
+            request.getStartDate(),
+            request.getEndDate(),
+            28L
+        )).thenReturn(true);
+
+        BusinessException exception = assertThrows(
+            BusinessException.class,
+            () -> journeyService.updateJourney(1L, 28L, request)
+        );
+
+        assertEquals(
+            JourneyErrorCode.JOURNEY_DATE_OVERLAP,
+            exception.getErrorCode()
+        );
+        verify(journeyMapper, never()).updateJourney(any(Journey.class));
+        verify(journeyMapper, never()).softDeleteRegionsByTripId(28L);
+    }
+
+    @Test
+    void updateJourney_locksJourneyThenMember_whenOnlyStartDateChanges() {
+        // 약속 참여와 같은 순서(여정 행 → 회원 행)여야 서로를 기다리지 않는다.
+        JourneyUpdateRequest request = validUpdateRequest();
+        request.setStartDate(LocalDate.of(2026, 3, 27));
+        when(journeyMapper.findJourneyByIdForUpdate(29L)).thenReturn(
+            ownedJourney(29L)
+        );
+        when(journeyMapper.hasJourneyItemsOutsideRange(
+            29L,
+            request.getStartDate(),
+            request.getEndDate()
+        )).thenReturn(false);
+        when(journeyMapper.updateJourney(any(Journey.class))).thenReturn(1);
+
+        journeyService.updateJourney(1L, 29L, request);
+
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(journeyMapper);
+        order.verify(journeyMapper).findJourneyByIdForUpdate(29L);
+        order.verify(journeyMapper).findMemberIdForUpdate(1L);
+        order.verify(journeyMapper).existsOverlappingJourney(
+            1L,
+            request.getStartDate(),
+            request.getEndDate(),
+            29L
+        );
+        order.verify(journeyMapper).updateJourney(any(Journey.class));
+    }
+
+    @Test
     void addJourneyItem_createsAddedEventWithNullConfirmationFields() {
         JourneyItemCreateRequest request = itemRequest();
         request.setDisplayOrder(2);
