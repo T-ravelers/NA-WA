@@ -145,6 +145,7 @@
             updated_at = CURRENT_TIMESTAMP
         </set>
         WHERE member_id = #{memberId}
+          AND member_status = 'ACTIVE'
           AND deleted_at IS NULL
     </update>
 
@@ -158,6 +159,7 @@
             onboarding_completed_at = COALESCE(onboarding_completed_at, CURRENT_TIMESTAMP),
             updated_at = CURRENT_TIMESTAMP
         WHERE member_id = #{memberId}
+          AND member_status = 'ACTIVE'
           AND deleted_at IS NULL
     </update>
 
@@ -174,6 +176,7 @@
             updated_at = CURRENT_TIMESTAMP
         WHERE member_id = #{memberId}
           AND account_type = 'TRAVELER'
+          AND member_status = 'ACTIVE'
           AND deleted_at IS NULL
     </update>
 

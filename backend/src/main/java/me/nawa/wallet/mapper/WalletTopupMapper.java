@@ -40,6 +40,8 @@ public interface WalletTopupMapper {
 
     void markFailed(@Param("topupId") Long topupId, @Param("providerStatus") String providerStatus);
 
+    List<WalletTopup> findPayableByWalletIdForUpdate(@Param("walletId") Long walletId);
+
     void markCancelled(@Param("topupId") Long topupId, @Param("providerStatus") String providerStatus);
 
     void resetToQuoted(@Param("topupId") Long topupId);

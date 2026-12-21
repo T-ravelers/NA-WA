@@ -33,5 +33,7 @@ public interface WalletMapper {
     // 잔액을 바꾸기 전에 이 지갑 행을 잠근다 (SELECT ... FOR UPDATE) — 동시 요청으로 잔액이 꼬이는 것 방지
     Wallet findByWalletIdForUpdate(@Param("walletId") Long walletId);
 
+    String findStatusForShare(@Param("walletId") Long walletId);
+
     void updateBalance(@Param("walletId") Long walletId, @Param("availableBalance") BigDecimal availableBalance);
 }

@@ -53,6 +53,14 @@ public class StripeClient {
         return new StripePaymentIntent(intent.getId(), intent.getClientSecret(), intent.getStatus());
     }
 
+    // 결제 대기 중인 PaymentIntent를 취소한다. 회원 탈퇴(#256)가 지갑을 닫기 전에 부른다.
+    // Stripe 쪽에서 원자적으로 판정하므로, 이미 결제된(succeeded) 건이면 취소되지 않고
+    // InvalidRequestException(code=payment_intent_unexpected_state)이 난다.
+    public StripePaymentIntent cancelPaymentIntent(String providerPaymentId) throws StripeException {
+        PaymentIntent intent = PaymentIntent.retrieve(providerPaymentId).cancel();
+        return new StripePaymentIntent(intent.getId(), intent.getClientSecret(), intent.getStatus());
+    }
+
     // Stripe 웹훅 요청의 진위를 검증한다 (Stripe -> 우리 서버).
     // Stripe-Signature 헤더를 webhookSecret으로 검증해서, 통과하면 파싱된 Event를 돌려주고
     // 서명이 안 맞으면 SignatureVerificationException을 던진다.

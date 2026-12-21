@@ -214,7 +214,7 @@ me.nawa.wallet.exception.WalletErrorCode
 
 회원 도메인 오류 코드는 다음과 같이 구현할 수 있습니다.
 (`DUPLICATE_EMAIL`/`MEMBER-999`는 형식을 보여주기 위한 예시일 뿐 실제 구현된 코드가
-아닙니다. 실제 코드는 아래 표의 `MEMBER-001`~`MEMBER-010`을 참고하세요.)
+아닙니다. 실제 코드는 아래 표의 `MEMBER-001`~`MEMBER-011`을 참고하세요.)
 
 ```java
 package me.nawa.member.exception;
@@ -263,6 +263,7 @@ public enum MemberErrorCode implements ErrorCode {
 | `ONBOARDING_FIELD_MISSING`  | `MEMBER-008` |       400 | 온보딩 필수 항목 누락        |
 | `ALREADY_MERCHANT`          | `MEMBER-009` |       409 | 이미 가맹점으로 등록된 계정  |
 | `APPOINTMENT_PROFILE_FORBIDDEN` | `MEMBER-010` |   403 | 같은 약속 참여자도, 모집 중 약속 참여자도 아님 |
+| `WITHDRAWAL_BLOCKED` | `MEMBER-011` |   409 | 탈퇴를 막는 항목이 남아 있음 |
 
 `PATCH /api/v1/members/me`가 `displayName`·`profileImageUrl`·`nationalityCode`·
 `preferredLanguage`·`preferredCurrencyCode`를 부분 수정할 때, 그리고
@@ -281,6 +282,11 @@ public enum MemberErrorCode implements ErrorCode {
 대상이 없거나 활성 회원이 아니면 상태와 관계없이 `MEMBER-001`입니다.
 다른 회원의 응답에는 `completionRate`·`noShowCount` 키가 없습니다(#173, #580).
 요청자 자신이 정지·탈퇴 상태면 본인·타인 조회 모두 `AUTH-016`·`AUTH-017`입니다.
+
+`DELETE /api/v1/members/me`는 탈퇴를 막는 항목이 하나라도 남아 있으면 `MEMBER-011`을
+돌려줍니다. 실패 응답에는 항목 목록을 싣지 않으므로, 화면은
+`GET /api/v1/members/me/withdrawal-blockers`로 남은 항목을 확인합니다. 자세한 것은
+[회원 탈퇴 API](MEMBER_WITHDRAWAL_API.md)를 참고하세요.
 
 약속 도메인에는 다음 오류 코드가 구현돼 있습니다.
 

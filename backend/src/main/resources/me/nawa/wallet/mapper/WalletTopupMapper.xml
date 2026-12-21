@@ -74,6 +74,20 @@
         WHERE topup_id = #{topupId}
     </update>
 
+    <!-- 회원 탈퇴(#256)가 Stripe에서 취소할, 아직 결제할 수 있는 충전. 결제에 실패한 PaymentIntent도
+         Stripe에서는 다시 결제할 수 있어 FAILED를 포함한다. 웹훅·폴링과 같은 행을 놓고 경합하도록 잠근다. -->
+    <select id="findPayableByWalletIdForUpdate" resultType="me.nawa.wallet.domain.WalletTopup">
+        SELECT topup_id, wallet_id, topup_status, source_amount, source_currency_code,
+               exchange_rate_krw_per_unit, krw_amount, quoted_at, completed_at, created_at,
+               provider, provider_payment_id, provider_status, idempotency_key, transfer_id
+        FROM wallet_topups
+        WHERE wallet_id = #{walletId}
+          AND topup_status IN ('QUOTED', 'FAILED')
+          AND deleted_at IS NULL
+        ORDER BY topup_id
+        FOR UPDATE
+    </select>
+
     <update id="markCancelled">
         UPDATE wallet_topups SET topup_status = 'CANCELLED', provider_status = #{providerStatus}
         WHERE topup_id = #{topupId}

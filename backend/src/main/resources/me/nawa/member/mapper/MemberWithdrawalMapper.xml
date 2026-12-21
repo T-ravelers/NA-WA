@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<mapper namespace="me.nawa.member.mapper.MemberWithdrawalMapper">
+
+    <select id="findMemberStatus" resultType="string">
+        SELECT member_status
+        FROM members
+        WHERE member_id = #{memberId}
+          AND deleted_at IS NULL
+    </select>
+
+    <select id="lockMemberStatus" resultType="string">
+        SELECT member_status
+        FROM members
+        WHERE member_id = #{memberId}
+          AND deleted_at IS NULL
+        FOR UPDATE
+    </select>
+
+    <!--
+        잠그지 않고 읽는다. 업무 행(정산·약속·충전)을 잠그면 그 행을 먼저 잡고 지갑을 기다리는
+        지급·참여 경로와 교착이 난다. 탈퇴 트랜잭션은 이 조회 전에 지갑을 잠그고, 지갑을 거치는
+        경로는 잠근 지갑의 상태를 다시 보므로 이 조회 뒤에 들어온 돈은 닫힌 지갑에서 실패한다.
+        settlement_members에는 member_id가 없어 참가 행(appointment_members)을 거친다.
+    -->
+    <select id="findWithdrawalCheck" resultType="me.nawa.member.domain.WithdrawalCheck">
+        SELECT
+            EXISTS (
+                SELECT 1
+                FROM wallets w
+                WHERE w.wallet_id = #{walletId}
+                  AND w.available_balance &lt;&gt; 0
+            ) AS wallet_balance,
+            EXISTS (
+                SELECT 1
+                FROM appointment_members am
+                JOIN settlement_members sm
+                    ON sm.appointment_member_id = am.appointment_member_id
+                JOIN settlements s ON s.settlement_id = sm.settlement_id
+                WHERE am.member_id = #{memberId}
+                  AND sm.request_status = 'PENDING'
+                  AND sm.deleted_at IS NULL
+                  AND s.settlement_status = 'REQUESTED'
+                  AND s.deleted_at IS NULL
+            ) AS unpaid_settlement,
+            EXISTS (
+                SELECT 1
+                FROM settlements s
+                WHERE s.payer_member_id = #{memberId}
+                  AND s.settlement_status = 'REQUESTED'
+                  AND s.deleted_at IS NULL
+            ) AS uncollected_settlement,
+            EXISTS (
+                SELECT 1
+                FROM appointment_members am
+                JOIN deposits d ON d.appointment_member_id = am.appointment_member_id
+                WHERE am.member_id = #{memberId}
+                  AND d.deposit_status = 'HELD'
+                  AND d.deleted_at IS NULL
+            ) AS held_deposit,
+            EXISTS (
+                SELECT 1
+                FROM appointments a
+                WHERE a.host_member_id = #{memberId}
+                  AND a.appointment_status NOT IN ('COMPLETED', 'CANCELLED')
+                  AND a.deleted_at IS NULL
+            ) AS hosted_appointment,
+            EXISTS (
+                SELECT 1
+                FROM wallet_topups t
+                WHERE t.wallet_id = #{walletId}
+                  AND (
+                      (t.topup_status = 'QUOTED' AND t.provider_status IN ('processing', 'requires_action'))
+                      OR (#{anyPayableTopup} AND t.topup_status IN ('QUOTED', 'FAILED'))
+                  )
+                  AND t.deleted_at IS NULL
+            ) AS topup_in_progress
+    </select>
+
+    <!-- QR 결제는 QR 행을 잠근 뒤 수취 지갑을 잠근다. 탈퇴도 지갑보다 QR을 먼저 잠가 같은 순서를 지킨다. -->
+    <select id="lockActiveQrCodes" resultType="long">
+        SELECT qr_payment_code_id
+        FROM qr_payment_codes
+        WHERE payee_wallet_id = #{walletId}
+          AND payment_status = 'ACTIVE'
+        FOR UPDATE
+    </select>
+
+    <update id="cancelActiveQrCodes">
+        UPDATE qr_payment_codes
+        SET payment_status = 'CANCELLED'
+        WHERE payee_wallet_id = #{walletId}
+          AND payment_status = 'ACTIVE'
+    </update>
+
+    <update id="closeWallet">
+        UPDATE wallets
+        SET wallet_status = 'CLOSED'
+        WHERE wallet_id = #{walletId}
+    </update>
+
+    <!-- 거래 원장은 상대방 쪽 내역이 깨지지 않도록 그대로 두고, 이 행의 식별 정보만 지운다(#169). -->
+    <update id="anonymizeAsWithdrawn">
+        UPDATE members
+        SET member_status = 'WITHDRAWN',
+            display_name = #{displayName},
+            profile_image_url = NULL,
+            nationality_code = NULL,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE member_id = #{memberId}
+          AND member_status = 'ACTIVE'
+          AND deleted_at IS NULL
+    </update>
+
+    <!-- 행을 파기해야 같은 소셜 계정이 신규 회원으로 다시 가입할 수 있다(#169). -->
+    <delete id="deleteSocialAccounts">
+        DELETE FROM social_accounts
+        WHERE member_id = #{memberId}
+    </delete>
+
+    <delete id="deletePushSubscriptions">
+        DELETE FROM push_subscriptions
+        WHERE member_id = #{memberId}
+    </delete>
+</mapper>

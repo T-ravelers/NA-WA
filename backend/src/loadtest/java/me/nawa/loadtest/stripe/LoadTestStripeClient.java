@@ -52,6 +52,15 @@ public class LoadTestStripeClient extends StripeClient {
         );
     }
 
+    @Override
+    public StripePaymentIntent cancelPaymentIntent(String providerPaymentId) {
+        return new StripePaymentIntent(
+            providerPaymentId,
+            providerPaymentId + "_secret_loadtest",
+            "canceled"
+        );
+    }
+
     private String digest(String value) {
         try {
             byte[] bytes = MessageDigest.getInstance("SHA-256")

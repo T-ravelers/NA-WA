@@ -163,6 +163,11 @@ class WalletProvisioningServiceImplTest {
         }
 
         @Override
+        public String findStatusForShare(Long walletId) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
         public void updateBalance(Long walletId, BigDecimal availableBalance) {
             throw new UnsupportedOperationException();
         }

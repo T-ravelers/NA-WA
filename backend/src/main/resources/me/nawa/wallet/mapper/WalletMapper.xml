@@ -94,6 +94,18 @@
         FOR UPDATE
     </select>
 
+    <!--
+        충전 생성이 충전 행을 넣은 뒤 지갑 상태를 다시 읽는다(#256). 잠금 읽기라 트랜잭션의 스냅숏이 아니라
+        최신 커밋을 본다. 충전 행 INSERT의 외래키 검사가 이미 이 지갑 행에 공유 잠금을 걸었으므로 같은 공유
+        잠금이면 충분하다. 지갑을 바꾸지 않으므로 배타 잠금은 쓰지 않는다.
+    -->
+    <select id="findStatusForShare" resultType="string">
+        SELECT wallet_status
+        FROM wallets
+        WHERE wallet_id = #{walletId} AND deleted_at IS NULL
+        FOR SHARE
+    </select>
+
     <update id="updateBalance">
         UPDATE wallets
         SET available_balance = #{availableBalance}
