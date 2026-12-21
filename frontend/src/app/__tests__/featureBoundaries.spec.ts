@@ -136,8 +136,15 @@ describe('Feature boundary ESLint rule', () => {
 describe('Feature boundary rule wiring', () => {
   it('applies the rule to Features and shared, and nowhere else', async () => {
     const projectEslint = new ESLint({ cwd: projectRoot })
-    const configFor = (relativeFilePath: string) =>
-      projectEslint.calculateConfigForFile(path.resolve(projectRoot, relativeFilePath))
+    const configFor = async (relativeFilePath: string) => {
+      const config = await projectEslint.calculateConfigForFile(
+        path.resolve(projectRoot, relativeFilePath),
+      )
+      if (config === undefined) {
+        throw new Error(`No ESLint config matched ${relativeFilePath}.`)
+      }
+      return config
+    }
 
     const featureConfig = await configFor('src/features/explore/routes.ts')
     const sharedConfig = await configFor('src/shared/api/httpClient.ts')
