@@ -37,6 +37,7 @@ import me.nawa.wallet.service.WalletTransferService;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -82,7 +83,11 @@ public class AppointmentService {
     private final JourneyMapper journeyMapper;
     private final ApplicationEventPublisher eventPublisher;
 
-    @Transactional
+    // 시간 겹침 판정은 여정 행 잠금 뒤에 커밋된 최신 약속을 읽어야 한다. REPEATABLE READ는
+    // 첫 일반 조회 시점에 스냅샷을 고정하는데, 생성은 잠금 앞에서 항목을 일반 조회한다.
+    // 그러면 같은 여정의 동시 요청이 앞 요청의 약속을 못 본 채 통과한다. 그래서 격리 수준을
+    // 명시한다(JourneyService.createJourney와 같은 이유).
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Appointment createAppointment(
             Long memberId,
             AppointmentCreateRequest request) {
@@ -154,7 +159,9 @@ public class AppointmentService {
         return toDetailResponse(appointment, members);
     }
 
-    @Transactional
+    // createAppointment와 같은 이유로 READ COMMITTED다. 지금은 잠금 앞에 일반 조회가 없지만,
+    // 하나라도 생기면 조용히 겹침을 놓친다.
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public AppointmentMemberResponse joinAppointment(
             Long memberId,
             Long appointmentId,

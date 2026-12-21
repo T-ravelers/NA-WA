@@ -851,6 +851,24 @@ class AppointmentServiceTest {
     }
 
     @Test
+    void createAndJoinAppointment_readCommittedForOverlapCheck() throws Exception {
+        // REPEATABLE READ면 잠금 앞의 조회가 스냅샷을 고정해 동시 요청의 새 약속을 못 본다.
+        for (java.lang.reflect.Method method : List.of(
+                AppointmentService.class.getMethod(
+                        "createAppointment", Long.class, AppointmentCreateRequest.class),
+                AppointmentService.class.getMethod(
+                        "joinAppointment", Long.class, Long.class, AppointmentJoinRequest.class)
+        )) {
+            assertEquals(
+                    org.springframework.transaction.annotation.Isolation.READ_COMMITTED,
+                    method.getAnnotation(
+                            org.springframework.transaction.annotation.Transactional.class
+                    ).isolation(),
+                    method.getName());
+        }
+    }
+
+    @Test
     void joinAppointment_timeOverlapsAnotherAppointmentInTrip_rejectsJoin() {
         givenJoinableJourney();
         Appointment appointment = appointment(10L, AppointmentStatus.RECRUITING);

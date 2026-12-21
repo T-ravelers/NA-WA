@@ -2,6 +2,8 @@ package me.nawa.appointment.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -14,6 +16,13 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import me.nawa.appointment.domain.Appointment;
 import me.nawa.appointment.domain.AppointmentMember;
 import me.nawa.appointment.domain.AppointmentStatus;
@@ -22,7 +31,9 @@ import me.nawa.appointment.dto.request.AppointmentAttendanceRequest;
 import me.nawa.appointment.dto.request.AppointmentCreateRequest;
 import me.nawa.appointment.dto.request.AppointmentJoinRequest;
 import me.nawa.appointment.dto.response.AppointmentMemberResponse;
+import me.nawa.appointment.exception.AppointmentErrorCode;
 import me.nawa.appointment.mapper.AppointmentMapper;
+import me.nawa.common.exception.BusinessException;
 import me.nawa.config.MySqlSchemaExtension;
 import me.nawa.deposit.domain.AttendanceStatus;
 import me.nawa.deposit.domain.Deposit;
@@ -50,8 +61,11 @@ import org.mybatis.spring.SqlSessionFactoryBean;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * createAppointment·joinAppointment가 실제 MySQL 위에서 약속·참여·보증금을 하나의
@@ -78,6 +92,8 @@ class AppointmentDepositIntegrationTest {
     private static JourneyMapper journeyMapper;
     private static JdbcTemplate jdbcTemplate;
     private static AppointmentService appointmentService;
+    /** 서비스가 Spring 빈이 아니라 @Transactional이 걸리지 않으므로, 같은 격리 수준을 직접 연다. */
+    private static TransactionTemplate appointmentServiceTransaction;
 
     private final List<Long> memberIds = new ArrayList<>();
     private final List<Long> eventIds = new ArrayList<>();
@@ -92,7 +108,7 @@ class AppointmentDepositIntegrationTest {
         hikariConfig.setJdbcUrl(requiredEnvironment("DATABASE_URL"));
         hikariConfig.setUsername(requiredEnvironment("DATABASE_USERNAME"));
         hikariConfig.setPassword(requiredEnvironment("DATABASE_PASSWORD"));
-        hikariConfig.setMaximumPoolSize(2);
+        hikariConfig.setMaximumPoolSize(4);
         hikariConfig.setMinimumIdle(0);
         dataSource = new HikariDataSource(hikariConfig);
 
@@ -120,6 +136,12 @@ class AppointmentDepositIntegrationTest {
         WalletLedgerMapper walletLedgerMapper =
                 sqlSessionTemplate.getMapper(WalletLedgerMapper.class);
         jdbcTemplate = new JdbcTemplate(dataSource);
+        appointmentServiceTransaction = new TransactionTemplate(
+                new DataSourceTransactionManager(dataSource)
+        );
+        appointmentServiceTransaction.setIsolationLevel(
+                TransactionDefinition.ISOLATION_READ_COMMITTED
+        );
 
         WalletTransferService walletTransferService = new WalletTransferService(
                 walletMapper,
@@ -284,6 +306,76 @@ class AppointmentDepositIntegrationTest {
                 poolBalanceBeforeTest.add(new BigDecimal("20000")).compareTo(poolBalanceAfter),
                 "방장 10000원 + 참여자 10000원 = 20000원이 DEPOSIT_POOL에 추가로 쌓여야 한다"
         );
+    }
+
+    /**
+     * 같은 여정에 시간이 겹치는 약속 두 개를 동시에 만들면 하나만 생긴다(#410).
+     *
+     * 생성은 여정 행을 잠그기 전에 항목을 일반 조회한다. REPEATABLE READ면 그 조회가
+     * 스냅샷을 고정해, 잠금을 기다린 두 번째 요청이 첫 요청의 약속을 못 보고 통과한다.
+     * 트랜잭션은 createAppointment에 선언한 것과 같은 READ COMMITTED로 연다(선언 자체는
+     * AppointmentServiceTest가 확인한다).
+     */
+    @Test
+    void createAppointment_concurrentOverlappingRequestsInSameJourneyCreateOnlyOne()
+            throws Exception {
+        poolBalanceBeforeTest = depositPoolBalance();
+        long hostMemberId = createMemberWithWallet("겹침 방장", new BigDecimal("50000.0000"));
+        long eventId = createApprovedEvent();
+        long tripId = createJourney(hostMemberId);
+        LocalDate visitDate = LocalDate.now().plusDays(2);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CountDownLatch firstCreated = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        CountDownLatch secondStarted = new CountDownLatch(1);
+
+        try {
+            // 첫 요청은 약속을 넣은 뒤 커밋 직전에 멈춘다.
+            Future<Appointment> first = executor.submit(() ->
+                    appointmentServiceTransaction.execute(status -> {
+                        Appointment created = appointmentService.createAppointment(
+                                hostMemberId,
+                                createRequest(eventId, tripId, visitDate, 10, 12));
+                        firstCreated.countDown();
+                        await(releaseFirst);
+                        return created;
+                    }));
+            assertTrue(firstCreated.await(5, TimeUnit.SECONDS));
+
+            // 두 번째 요청은 항목 조회까지 마치고 여정 행 잠금에서 기다린다.
+            Future<Appointment> second = executor.submit(() ->
+                    appointmentServiceTransaction.execute(status -> {
+                        secondStarted.countDown();
+                        return appointmentService.createAppointment(
+                                hostMemberId,
+                                createRequest(eventId, tripId, visitDate, 11, 13));
+                    }));
+            assertTrue(secondStarted.await(5, TimeUnit.SECONDS));
+            assertThrows(
+                    TimeoutException.class,
+                    () -> second.get(300, TimeUnit.MILLISECONDS)
+            );
+
+            releaseFirst.countDown();
+            appointmentIds.add(first.get(5, TimeUnit.SECONDS).getAppointmentId());
+            ExecutionException failure = assertThrows(
+                    ExecutionException.class,
+                    () -> second.get(5, TimeUnit.SECONDS)
+            );
+            BusinessException cause = (BusinessException) failure.getCause();
+            assertEquals(AppointmentErrorCode.APPOINTMENT_TIME_OVERLAP, cause.getErrorCode());
+            assertEquals(1L, countAppointmentsHostedBy(hostMemberId));
+        } finally {
+            releaseFirst.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+            // 실패했다면 두 번째 약속도 생겼을 수 있다. 정리 대상에 함께 넣는다.
+            jdbcTemplate.queryForList(
+                    "SELECT appointment_id FROM appointments WHERE host_member_id = ?",
+                    Long.class,
+                    hostMemberId
+            ).stream().filter(id -> !appointmentIds.contains(id)).forEach(appointmentIds::add);
+        }
     }
 
     @Test
@@ -573,6 +665,51 @@ class AppointmentDepositIntegrationTest {
                 eventId
         );
         return eventId;
+    }
+
+    private static AppointmentCreateRequest createRequest(
+            long eventId, long tripId, LocalDate visitDate, int startHour, int endHour) {
+        AppointmentCreateRequest request = new AppointmentCreateRequest();
+        request.setItemId(eventId);
+        request.setItemType("EVENT");
+        request.setLanguageCode("en");
+        request.setAppointmentName("Overlap Race Appointment");
+        request.setMaxMembers(5);
+        request.setDepositAmount(BigDecimal.valueOf(10_000));
+        request.setMeetingPlace("Test Meeting Place");
+        request.setTripId(tripId);
+        request.setVisitDate(visitDate);
+        request.setActivityStartTime(LocalTime.of(startHour, 0));
+        request.setActivityEndTime(LocalTime.of(endHour, 0));
+        return request;
+    }
+
+    private BigDecimal depositPoolBalance() {
+        return jdbcTemplate.queryForObject(
+                "SELECT available_balance FROM wallets w"
+                        + " JOIN wallet_owners o ON o.wallet_owner_id = w.wallet_owner_id"
+                        + " WHERE o.owner_type = 'SYSTEM' AND o.system_code = 'DEPOSIT_POOL'",
+                BigDecimal.class
+        );
+    }
+
+    private long countAppointmentsHostedBy(long hostMemberId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM appointments WHERE host_member_id = ?",
+                Long.class,
+                hostMemberId
+        );
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(5, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("Timed out waiting for test latch");
+            }
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while waiting for test latch", exception);
+        }
     }
 
     private static String requiredEnvironment(String name) {
