@@ -201,7 +201,16 @@ public class TopupServiceImpl implements TopupService {
         );
         walletTopupMapper.insert(topup);
 
-        //7. 응답 조립 (생성 직후라 status는 항상 READY)
+        //7. 지갑이 그사이 닫혔는지 잠금 읽기로 다시 확인한다(#256). 3번의 확인은 잠그지 않아서, Stripe를 부르는
+        //   동안 회원 탈퇴가 지갑을 닫으면 닫힌 지갑에 결제할 수 있는 충전이 남는다. 여기서 실패하면 충전 행은
+        //   롤백되고 client secret이 나가지 않으므로, 방금 만든 PaymentIntent는 결제되지 않는다.
+        //   탈퇴가 지갑을 쥐고 있으면 INSERT가 그 커밋을 기다린 뒤 여기서 닫힌 지갑을 보고, 이 충전이 먼저
+        //   커밋되면 탈퇴의 1단계가 이 충전을 보고 막힌다.
+        if (!"ACTIVE".equals(walletMapper.findStatusForShare(wallet.getWalletId()))) {
+            throw new BusinessException(WalletErrorCode.STRIPE_WALLET_NOT_ACTIVE);
+        }
+
+        //8. 응답 조립 (생성 직후라 status는 항상 READY)
         return toStripeIntentResponse(topup, intent.getClientSecret());
     }
 
@@ -292,19 +301,20 @@ public class TopupServiceImpl implements TopupService {
         return new StripeWebhookResponse(true, false);
     }
 
-    // 회원 탈퇴(#256)의 0단계. provider_status는 폴링·웹훅 때만 바뀌므로, 카드 결제가 이미 끝났어도
+    // 회원 탈퇴(#256)의 0단계. 결제에 실패한(FAILED) 충전도 Stripe에서는 같은 PaymentIntent로 다시 결제할 수
+    // 있어 함께 취소한다. provider_status는 폴링·웹훅 때만 바뀌므로, 카드 결제가 이미 끝났어도
     // DB에는 requires_payment_method로 남아 있을 수 있다. 그래서 DB 상태를 믿지 않고 Stripe에서 취소한다.
     // Stripe의 취소는 원자적이라 이미 결제된 건은 거절되고, 그때는 최신 상태를 반영해(적립) 잔액이 탈퇴를 막는다.
     // 취소한 PaymentIntent는 다시 결제할 수 없으므로, 지갑이 닫힌 뒤 이 충전이 들어오는 일이 없다.
     // 충전 행을 잠근 뒤 지갑을 잠그는 순서는 폴링·웹훅과 같다.
     @Override
     @Transactional
-    public void cancelQuotedTopups(long memberId) {
+    public void cancelPayableTopups(long memberId) {
         Wallet wallet = walletMapper.findByMemberId(memberId);
         if (wallet == null) {
             return;
         }
-        for (WalletTopup topup : walletTopupMapper.findQuotedByWalletIdForUpdate(wallet.getWalletId())) {
+        for (WalletTopup topup : walletTopupMapper.findPayableByWalletIdForUpdate(wallet.getWalletId())) {
             applyProviderUpdate(topup, cancelOrLatestStatus(topup.getProviderPaymentId()), false);
         }
     }

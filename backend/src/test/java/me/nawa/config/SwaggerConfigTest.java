@@ -349,7 +349,7 @@ class SwaggerConfigTest {
                 }
 
                 @Override
-                public void cancelQuotedTopups(long memberId) {
+                public void cancelPayableTopups(long memberId) {
                     throw new UnsupportedOperationException();
                 }
             };

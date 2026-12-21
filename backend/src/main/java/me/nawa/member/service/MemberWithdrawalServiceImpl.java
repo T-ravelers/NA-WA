@@ -51,7 +51,7 @@ public class MemberWithdrawalServiceImpl implements MemberWithdrawalService {
         if (!visibleBlockers(memberId).isEmpty()) {
             throw new BusinessException(MemberErrorCode.WITHDRAWAL_BLOCKED);
         }
-        topupService.cancelQuotedTopups(memberId);
+        topupService.cancelPayableTopups(memberId);
 
         if (transactions.closeWallet(memberId)) {
             transactions.eraseIdentity(memberId);

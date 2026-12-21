@@ -1,6 +1,8 @@
 package me.nawa.member.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -25,11 +27,18 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import me.nawa.common.exception.BusinessException;
 import me.nawa.config.MySqlSchemaExtension;
+import me.nawa.member.exception.MemberErrorCode;
 import me.nawa.member.mapper.MemberWithdrawalMapper;
+import me.nawa.wallet.dto.request.StripeIntentCreateRequest;
+import me.nawa.wallet.exception.WalletErrorCode;
+import me.nawa.wallet.external.stripe.StripeClient;
+import me.nawa.wallet.external.stripe.StripePaymentIntent;
 import me.nawa.wallet.mapper.WalletLedgerMapper;
 import me.nawa.wallet.mapper.WalletMapper;
+import me.nawa.wallet.mapper.WalletTopupMapper;
 import me.nawa.wallet.mapper.WalletTransferMapper;
 import me.nawa.wallet.service.TopupService;
+import me.nawa.wallet.service.TopupServiceImpl;
 import me.nawa.wallet.service.WalletTransferService;
 import me.nawa.wallet.util.TransactionNumberGenerator;
 import org.apache.ibatis.session.SqlSessionFactory;
@@ -79,6 +88,10 @@ class MemberWithdrawalDeadlockIntegrationTest {
     private static WalletTransferService walletTransferService;
     private static MemberWithdrawalService withdrawalService;
     private static volatile PauseAfterWalletLocks pause;
+    private static TopupServiceImpl topupService;
+    private static final StripeClient stripeClient = Mockito.mock(StripeClient.class);
+    /** 충전 생성이 충전 행을 넣고 지갑을 다시 읽기 직전에 멈출 곳. null이면 멈추지 않는다. */
+    private static volatile CountDownLatch[] beforeWalletRecheck;
 
     private final List<Long> memberIds = new ArrayList<>();
     private final List<Long> itemIds = new ArrayList<>();
@@ -103,6 +116,7 @@ class MemberWithdrawalDeadlockIntegrationTest {
         sqlSessionFactory.getConfiguration().addMapper(WalletTransferMapper.class);
         sqlSessionFactory.getConfiguration().addMapper(WalletLedgerMapper.class);
         sqlSessionFactory.getConfiguration().addMapper(MemberWithdrawalMapper.class);
+        sqlSessionFactory.getConfiguration().addMapper(WalletTopupMapper.class);
         SqlSessionTemplate sqlSessionTemplate = new SqlSessionTemplate(sqlSessionFactory);
         WalletMapper walletMapper = sqlSessionTemplate.getMapper(WalletMapper.class);
 
@@ -142,6 +156,31 @@ class MemberWithdrawalDeadlockIntegrationTest {
         withdrawalService = new MemberWithdrawalServiceImpl(
             withdrawalMapper, walletMapper, transactions, Mockito.mock(TopupService.class));
         jdbcTemplate = new JdbcTemplate(dataSource);
+
+        WalletMapper recheckPausingWalletMapper = (WalletMapper) Proxy.newProxyInstance(
+            WalletMapper.class.getClassLoader(),
+            new Class<?>[] {WalletMapper.class},
+            (proxy, method, arguments) -> {
+                CountDownLatch[] latches = beforeWalletRecheck;
+                if (latches != null && method.getName().equals("findStatusForShare")) {
+                    latches[0].countDown();
+                    await(latches[1]);
+                }
+                try {
+                    return method.invoke(walletMapper, arguments);
+                } catch (InvocationTargetException exception) {
+                    throw exception.getCause();
+                }
+            }
+        );
+        topupService = new TopupServiceImpl(
+            recheckPausingWalletMapper,
+            sqlSessionTemplate.getMapper(WalletTopupMapper.class),
+            sqlSessionTemplate.getMapper(WalletTransferMapper.class),
+            sqlSessionTemplate.getMapper(WalletLedgerMapper.class),
+            stripeClient,
+            new TransactionNumberGenerator()
+        );
     }
 
     @AfterAll
@@ -154,6 +193,8 @@ class MemberWithdrawalDeadlockIntegrationTest {
     @AfterEach
     void cleanUpTestData() {
         pause = null;
+        beforeWalletRecheck = null;
+        Mockito.reset(stripeClient);
         if (memberIds.isEmpty()) {
             return;
         }
@@ -175,6 +216,13 @@ class MemberWithdrawalDeadlockIntegrationTest {
         for (long itemId : itemIds) {
             jdbcTemplate.update("DELETE FROM explore_items WHERE item_id = ?", itemId);
         }
+        jdbcTemplate.update(
+            "DELETE t FROM wallet_topups t"
+                + " JOIN wallets w ON w.wallet_id = t.wallet_id"
+                + " JOIN wallet_owners o ON o.wallet_owner_id = w.wallet_owner_id"
+                + " WHERE o.member_id IN (" + members + ")",
+            ids
+        );
         jdbcTemplate.update(
             "DELETE w FROM wallets w"
                 + " JOIN wallet_owners o ON o.wallet_owner_id = w.wallet_owner_id"
@@ -256,6 +304,68 @@ class MemberWithdrawalDeadlockIntegrationTest {
      * 없다. 시간이 모자라 탈퇴가 아직 잠금을 요청하지 못했다면 겹침이 생기지 않아 교착을 못 잡고
      * 지나갈 뿐 실패하지는 않는다.
      */
+    /**
+     * 충전 생성은 지갑 상태를 잠그지 않고 확인한 뒤 Stripe를 부른다. 그동안 탈퇴가 끝나면, 충전 행을 넣은 뒤의
+     * 잠금 읽기가 닫힌 지갑을 보고 충전을 롤백해야 한다. 아니면 닫힌 지갑에 결제할 수 있는 충전이 남는다.
+     */
+    @Test
+    void createTopup_whileWithdrawalClosesTheWallet_leavesNoTopup() throws Exception {
+        long memberId = createMember();
+        long walletId = createWallet(memberId, BigDecimal.ZERO);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Mockito.when(stripeClient.createPaymentIntent(Mockito.any(), Mockito.anyString())).thenAnswer(invocation -> {
+                executor.submit(() -> withdrawalService.withdraw(memberId)).get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                return new StripePaymentIntent("pi_" + UUID.randomUUID(), "secret", "requires_payment_method");
+            });
+
+            BusinessException exception = assertThrows(BusinessException.class,
+                () -> createTopup(memberId));
+
+            assertEquals(WalletErrorCode.STRIPE_WALLET_NOT_ACTIVE, exception.getErrorCode());
+            assertEquals("CLOSED", jdbcTemplate.queryForObject(
+                "SELECT wallet_status FROM wallets WHERE wallet_id = ?", String.class, walletId));
+            assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM wallet_topups WHERE wallet_id = ?", Integer.class, walletId));
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    /**
+     * 반대 순서: 충전 행이 먼저 들어가면 그 외래키 검사가 지갑에 공유 잠금을 쥔다. 탈퇴는 지갑을 잠그려다
+     * 충전의 커밋을 기다리고, 커밋된 충전을 보고 막혀야 한다. 둘 다 교착 없이 끝나야 한다.
+     */
+    @Test
+    void withdraw_whileATopupIsBeingCreated_waitsAndIsBlocked() throws Exception {
+        long memberId = createMember();
+        long walletId = createWallet(memberId, BigDecimal.ZERO);
+        Mockito.when(stripeClient.createPaymentIntent(Mockito.any(), Mockito.anyString()))
+            .thenReturn(new StripePaymentIntent("pi_" + UUID.randomUUID(), "secret", "requires_payment_method"));
+        CountDownLatch inserted = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        beforeWalletRecheck = new CountDownLatch[] {inserted, release};
+
+        Outcomes outcomes = race(() -> {
+            createTopup(memberId);
+            return null;
+        }, inserted, release, memberId);
+
+        outcomes.assertNoDeadlock();
+        assertNull(outcomes.money(), () -> "충전 생성이 실패했다: " + outcomes.money());
+        assertTrue(outcomes.withdrawal() instanceof BusinessException
+                && ((BusinessException) outcomes.withdrawal()).getErrorCode() == MemberErrorCode.WITHDRAWAL_BLOCKED,
+            () -> "탈퇴가 충전을 보고 막혀야 한다: " + outcomes.withdrawal());
+        assertEquals("ACTIVE", jdbcTemplate.queryForObject(
+            "SELECT wallet_status FROM wallets WHERE wallet_id = ?", String.class, walletId));
+    }
+
+    /** 운영의 {@code @Transactional}(REPEATABLE READ)처럼 충전 생성을 한 트랜잭션에서 실행한다. */
+    private static void createTopup(long memberId) {
+        moneyTransaction.executeWithoutResult(status -> topupService.createStripeIntent(
+            memberId, UUID.randomUUID().toString(), new StripeIntentCreateRequest(new BigDecimal("10000"), "KRW")));
+    }
+
     private Outcomes race(
         Callable<Long> money,
         CountDownLatch moneyLocked,

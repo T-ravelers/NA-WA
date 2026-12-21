@@ -72,8 +72,10 @@
                 SELECT 1
                 FROM wallet_topups t
                 WHERE t.wallet_id = #{walletId}
-                  AND t.topup_status = 'QUOTED'
-                  AND (#{anyQuotedTopup} OR t.provider_status IN ('processing', 'requires_action'))
+                  AND (
+                      (t.topup_status = 'QUOTED' AND t.provider_status IN ('processing', 'requires_action'))
+                      OR (#{anyPayableTopup} AND t.topup_status IN ('QUOTED', 'FAILED'))
+                  )
                   AND t.deleted_at IS NULL
             ) AS topup_in_progress
     </select>

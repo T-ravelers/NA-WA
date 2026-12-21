@@ -22,6 +22,7 @@ import me.nawa.member.mapper.MemberMapper;
 import me.nawa.member.mapper.MemberWithdrawalMapper;
 import me.nawa.notification.mapper.PushSubscriptionMapper;
 import me.nawa.wallet.mapper.WalletMapper;
+import me.nawa.wallet.mapper.WalletTopupMapper;
 import me.nawa.wallet.service.TopupService;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.AfterAll;
@@ -60,6 +61,7 @@ class MemberWithdrawalServiceIntegrationTest {
     private static MemberWithdrawalService service;
     private static MemberMapper memberMapper;
     private static PushSubscriptionMapper pushSubscriptionMapper;
+    private static WalletTopupMapper walletTopupMapper;
     private static final TopupService topupService = Mockito.mock(TopupService.class);
 
     @BeforeAll
@@ -81,6 +83,7 @@ class MemberWithdrawalServiceIntegrationTest {
         sqlSessionFactory.getConfiguration().addMapper(MemberMapper.class);
         sqlSessionFactory.getConfiguration().addMapper(WalletMapper.class);
         sqlSessionFactory.getConfiguration().addMapper(PushSubscriptionMapper.class);
+        sqlSessionFactory.getConfiguration().addMapper(WalletTopupMapper.class);
         SqlSessionTemplate sqlSessionTemplate = new SqlSessionTemplate(sqlSessionFactory);
 
         MemberWithdrawalMapper withdrawalMapper = sqlSessionTemplate.getMapper(MemberWithdrawalMapper.class);
@@ -94,6 +97,7 @@ class MemberWithdrawalServiceIntegrationTest {
         );
         memberMapper = sqlSessionTemplate.getMapper(MemberMapper.class);
         pushSubscriptionMapper = sqlSessionTemplate.getMapper(PushSubscriptionMapper.class);
+        walletTopupMapper = sqlSessionTemplate.getMapper(WalletTopupMapper.class);
         // 1단계 closeWallet의 @Transactional(isolation = READ_COMMITTED)과 같은 조건이다
         transactionTemplate = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
         transactionTemplate.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -109,9 +113,9 @@ class MemberWithdrawalServiceIntegrationTest {
                 + " JOIN wallets w ON w.wallet_id = t.wallet_id"
                 + " JOIN wallet_owners o ON o.wallet_owner_id = w.wallet_owner_id"
                 + " SET t.topup_status = 'CANCELLED', t.provider_status = 'canceled'"
-                + " WHERE o.member_id = ? AND t.topup_status = 'QUOTED'",
+                + " WHERE o.member_id = ? AND t.topup_status IN ('QUOTED', 'FAILED')",
             (Long) invocation.getArgument(0)
-        )).when(topupService).cancelQuotedTopups(Mockito.anyLong());
+        )).when(topupService).cancelPayableTopups(Mockito.anyLong());
     }
 
     @AfterAll
@@ -239,6 +243,26 @@ class MemberWithdrawalServiceIntegrationTest {
         });
     }
 
+    // 결제에 실패한 충전도 Stripe에서는 다시 결제할 수 있다. 조회 API에는 보이지 않지만 1단계는 막는다
+    @Test
+    void withdraw_isBlocked_whenAFailedTopupSurvivesStripeCancellation() {
+        Mockito.reset(topupService);
+        inRollback(() -> {
+            long memberId = createMember();
+            long walletId = createWallet(memberId, BigDecimal.ZERO);
+            long topupId = createTopup(walletId, "requires_payment_method");
+            jdbcTemplate.update("UPDATE wallet_topups SET topup_status = 'FAILED' WHERE topup_id = ?", topupId);
+
+            assertEquals(List.of(), service.getBlockers(memberId).getBlockers());
+            BusinessException exception =
+                assertThrows(BusinessException.class, () -> service.withdraw(memberId));
+
+            assertEquals(MemberErrorCode.WITHDRAWAL_BLOCKED, exception.getErrorCode());
+            assertEquals("ACTIVE", queryString(
+                "SELECT wallet_status FROM wallets WHERE wallet_id = ?", walletId));
+        });
+    }
+
     @Test
     void withdraw_leavesTopupsAlone_whenSomethingElseBlocks() {
         inRollback(() -> {
@@ -248,7 +272,24 @@ class MemberWithdrawalServiceIntegrationTest {
 
             assertThrows(BusinessException.class, () -> service.withdraw(memberId));
 
-            Mockito.verify(topupService, Mockito.never()).cancelQuotedTopups(Mockito.anyLong());
+            Mockito.verify(topupService, Mockito.never()).cancelPayableTopups(Mockito.anyLong());
+        });
+    }
+
+    // 탈퇴가 Stripe에서 취소할 대상: 아직 결제할 수 있는 충전(QUOTED·FAILED)만
+    @Test
+    void payableTopups_areQuotedAndFailedOnly() {
+        inRollback(() -> {
+            long memberId = createMember();
+            long walletId = createWallet(memberId, BigDecimal.ZERO);
+            long quoted = createTopup(walletId, "requires_payment_method");
+            long failed = createTopup(walletId, "requires_payment_method");
+            long cancelled = createTopup(walletId, "canceled");
+            jdbcTemplate.update("UPDATE wallet_topups SET topup_status = 'FAILED' WHERE topup_id = ?", failed);
+            jdbcTemplate.update("UPDATE wallet_topups SET topup_status = 'CANCELLED' WHERE topup_id = ?", cancelled);
+
+            assertEquals(List.of(quoted, failed), walletTopupMapper.findPayableByWalletIdForUpdate(walletId).stream()
+                .map(topup -> topup.getTopupId()).toList());
         });
     }
 
