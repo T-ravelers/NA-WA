@@ -327,8 +327,33 @@ class JourneyServiceTest {
             JourneyErrorCode.JOURNEY_DATE_OVERLAP,
             exception.getErrorCode()
         );
+        // 겹침(JOURNEY-013)이 기간 밖 일정(JOURNEY-009)보다 먼저다.
+        verify(journeyMapper, never()).hasJourneyItemsOutsideRange(
+            any(), any(), any()
+        );
         verify(journeyMapper, never()).updateJourney(any(Journey.class));
         verify(journeyMapper, never()).softDeleteRegionsByTripId(28L);
+    }
+
+    @Test
+    void createAndUpdateJourney_readCommittedForOverlapCheck() throws Exception {
+        // REPEATABLE READ면 잠금 앞의 조회가 스냅샷을 고정해 동시 요청의 새 여정을 못 본다.
+        for (java.lang.reflect.Method method : List.of(
+            JourneyService.class.getMethod(
+                "createJourney", Long.class, JourneyCreateRequest.class
+            ),
+            JourneyService.class.getMethod(
+                "updateJourney", Long.class, Long.class, JourneyUpdateRequest.class
+            )
+        )) {
+            assertEquals(
+                org.springframework.transaction.annotation.Isolation.READ_COMMITTED,
+                method.getAnnotation(
+                    org.springframework.transaction.annotation.Transactional.class
+                ).isolation(),
+                method.getName()
+            );
+        }
     }
 
     @Test

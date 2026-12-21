@@ -34,6 +34,7 @@ import me.nawa.journey.domain.JourneyItem;
 import me.nawa.journey.domain.JourneyTimelineItem;
 import me.nawa.journey.domain.TripRegion;
 import me.nawa.journey.dto.request.JourneyCreateRequest;
+import me.nawa.journey.dto.request.JourneyUpdateRequest;
 import me.nawa.journey.exception.JourneyErrorCode;
 import me.nawa.journey.service.JourneyService;
 import org.apache.ibatis.session.SqlSessionFactory;
@@ -51,6 +52,7 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @ExtendWith(MySqlSchemaExtension.class)
@@ -64,6 +66,8 @@ class JourneyMapperIntegrationTest {
     private static JourneyMapper mapper;
     private static JdbcTemplate jdbcTemplate;
     private static TransactionTemplate transactionTemplate;
+    // JourneyService를 프록시 없이 부르므로 서비스가 선언한 격리 수준을 테스트가 대신 연다.
+    private static TransactionTemplate journeyServiceTransaction;
 
     @BeforeAll
     static void setUpDatabase() throws Exception {
@@ -80,6 +84,12 @@ class JourneyMapperIntegrationTest {
         jdbcTemplate = new JdbcTemplate(dataSource);
         transactionTemplate = new TransactionTemplate(
             new DataSourceTransactionManager(dataSource)
+        );
+        journeyServiceTransaction = new TransactionTemplate(
+            new DataSourceTransactionManager(dataSource)
+        );
+        journeyServiceTransaction.setIsolationLevel(
+            TransactionDefinition.ISOLATION_READ_COMMITTED
         );
 
         SqlSessionFactoryBean factoryBean = new SqlSessionFactoryBean();
@@ -893,7 +903,7 @@ class JourneyMapperIntegrationTest {
             // 첫 요청은 여정을 넣은 뒤 커밋 직전에 멈춘다. 회원 행 잠금이 없으면 두 번째
             // 요청은 커밋 전인 첫 여정을 못 보고 함께 통과해 여정이 둘 생긴다.
             Future<Void> first = executor.submit(() -> {
-                transactionTemplate.executeWithoutResult(status -> {
+                journeyServiceTransaction.executeWithoutResult(status -> {
                     service.createJourney(memberId, createRequest(
                         marker, "2026-08-20", "2026-08-22"
                     ));
@@ -905,7 +915,7 @@ class JourneyMapperIntegrationTest {
             assertTrue(firstCreated.await(5, TimeUnit.SECONDS));
 
             Future<Void> second = executor.submit(() -> {
-                transactionTemplate.executeWithoutResult(status -> {
+                journeyServiceTransaction.executeWithoutResult(status -> {
                     secondStarted.countDown();
                     service.createJourney(memberId, createRequest(
                         marker, "2026-08-22", "2026-08-24"
@@ -951,6 +961,107 @@ class JourneyMapperIntegrationTest {
                 memberId
             );
         }
+    }
+
+    @Test
+    void updateJourney_concurrentPeriodChangesOfSameMemberDoNotBothPass()
+        throws Exception {
+        // 각각은 남은 여정과 겹치지 않지만 둘이 함께 들어가면 겹친다. 서로 다른 여정 행을
+        // 잠그므로 회원 행 잠금만이 둘을 줄 세운다. 잠금 순서(여정 → 회원)가 같아 교착은 없다.
+        String marker = "j-upd-race-" + UUID.randomUUID();
+        long memberId = insertMember(marker);
+        long firstTripId = insertTrip(
+            memberId, marker,
+            LocalDate.of(2026, 8, 1), LocalDate.of(2026, 8, 5)
+        );
+        long secondTripId = insertTrip(
+            memberId, marker,
+            LocalDate.of(2026, 8, 20), LocalDate.of(2026, 8, 25)
+        );
+        JourneyService service = new JourneyService(mapper, null);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CountDownLatch firstUpdated = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        CountDownLatch secondStarted = new CountDownLatch(1);
+
+        try {
+            Future<Void> first = executor.submit(() -> {
+                journeyServiceTransaction.executeWithoutResult(status -> {
+                    service.updateJourney(memberId, firstTripId, updateRequest(
+                        marker, "2026-08-01", "2026-08-10"
+                    ));
+                    firstUpdated.countDown();
+                    await(releaseFirst);
+                });
+                return null;
+            });
+            assertTrue(firstUpdated.await(5, TimeUnit.SECONDS));
+
+            Future<Void> second = executor.submit(() -> {
+                journeyServiceTransaction.executeWithoutResult(status -> {
+                    secondStarted.countDown();
+                    service.updateJourney(memberId, secondTripId, updateRequest(
+                        marker, "2026-08-08", "2026-08-25"
+                    ));
+                });
+                return null;
+            });
+            assertTrue(secondStarted.await(5, TimeUnit.SECONDS));
+            assertThrows(
+                TimeoutException.class,
+                () -> second.get(300, TimeUnit.MILLISECONDS)
+            );
+
+            releaseFirst.countDown();
+            first.get(5, TimeUnit.SECONDS);
+            ExecutionException failure = assertThrows(
+                ExecutionException.class,
+                () -> second.get(5, TimeUnit.SECONDS)
+            );
+            BusinessException cause = (BusinessException) failure.getCause();
+            assertEquals(
+                JourneyErrorCode.JOURNEY_DATE_OVERLAP,
+                cause.getErrorCode()
+            );
+            assertEquals(
+                LocalDate.of(2026, 8, 10),
+                mapper.findJourneyById(firstTripId).getEndDate()
+            );
+            assertEquals(
+                LocalDate.of(2026, 8, 20),
+                mapper.findJourneyById(secondTripId).getStartDate()
+            );
+        } finally {
+            releaseFirst.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+            jdbcTemplate.update(
+                "DELETE FROM trip_regions WHERE trip_id IN (?, ?)",
+                firstTripId,
+                secondTripId
+            );
+            jdbcTemplate.update(
+                "DELETE FROM trips WHERE member_id = ?",
+                memberId
+            );
+            jdbcTemplate.update(
+                "DELETE FROM members WHERE member_id = ?",
+                memberId
+            );
+        }
+    }
+
+    private static JourneyUpdateRequest updateRequest(
+        String title,
+        String startDate,
+        String endDate
+    ) {
+        JourneyUpdateRequest request = new JourneyUpdateRequest();
+        request.setTitle(title);
+        request.setStartDate(LocalDate.parse(startDate));
+        request.setEndDate(LocalDate.parse(endDate));
+        request.setRegions(List.of());
+        return request;
     }
 
     private static boolean overlaps(
