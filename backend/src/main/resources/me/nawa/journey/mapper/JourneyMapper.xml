@@ -476,7 +476,7 @@
         "Add to journey"로 이미 담아 둔 자리에 약속이 겹칠 수 있어, 새 행을 넣기 전에
         그 행을 잠그고 가져온다.
     -->
-    <select id="findJourneyItemByItemAndDateForUpdate"
+    <select id="findAddedJourneyItemByItemAndDateForUpdate"
             resultType="me.nawa.journey.domain.JourneyItem">
         SELECT
             trip_item_id,
@@ -492,6 +492,7 @@
         WHERE trip_id = #{tripId}
           AND item_id = #{itemId}
           AND visit_date = #{visitDate}
+          AND appointment_id IS NULL
           AND deleted_at IS NULL
         FOR UPDATE
     </select>

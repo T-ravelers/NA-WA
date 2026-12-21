@@ -78,10 +78,10 @@ public interface JourneyMapper {
         @Param("visitDate") LocalDate visitDate
     );
 
-    // 참여자가 "Add to journey"로 이미 담아 둔 자리에 약속이 겹칠 수 있다.
-    // (trip_id, item_id, visit_date)는 살아 있는 행에 대해 UNIQUE이므로, 새로 넣기
-    // 전에 그 행을 잠그고 가져와 약속 항목으로 올릴지 판단한다.
-    JourneyItem findJourneyItemByItemAndDateForUpdate(
+    // 참여자가 "Add to journey"로 이미 담아 둔 자리에 약속이 겹칠 수 있다. 담기 카드는
+    // (trip_id, item_id, visit_date)마다 한 장이라, 그 카드를 잠그고 가져와 약속 항목으로
+    // 올린다. 약속 카드는 같은 자리에 여러 장일 수 있어(같은 장소 다른 시간) 보지 않는다.
+    JourneyItem findAddedJourneyItemByItemAndDateForUpdate(
         @Param("tripId") Long tripId,
         @Param("itemId") Long itemId,
         @Param("visitDate") LocalDate visitDate

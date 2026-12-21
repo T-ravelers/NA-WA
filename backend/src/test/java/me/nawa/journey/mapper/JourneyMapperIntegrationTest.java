@@ -642,6 +642,55 @@ class JourneyMapperIntegrationTest {
     }
 
     @Test
+    void sameItemAndDate_allowsSeveralAppointmentCardsButOnlyOneAddedCard() {
+        // 같은 카페의 10시·19시 약속은 카드가 따로 있어야 한다(#410). 담기 카드만 하루 한 장이다.
+        JourneyItemFixture fixture = createEventFixture();
+        long morningAppointmentId = insertAppointment(
+            fixture.itemId(), fixture.memberId()
+        );
+        long eveningAppointmentId = insertAppointment(
+            fixture.itemId(), fixture.memberId()
+        );
+        LocalDate visitDate = LocalDate.of(2026, 8, 8);
+        try {
+            JourneyItem added = journeyItem(fixture);
+            mapper.insertJourneyItem(added);
+            mapper.insertConfirmedJourneyItem(confirmedJourneyItem(
+                fixture, morningAppointmentId, visitDate
+            ));
+            mapper.insertConfirmedJourneyItem(confirmedJourneyItem(
+                fixture, eveningAppointmentId, visitDate
+            ));
+
+            assertThrows(
+                DuplicateKeyException.class,
+                () -> mapper.insertJourneyItem(journeyItem(fixture))
+            );
+            assertEquals(3L, countActiveTripItems(fixture.tripId()));
+
+            JourneyItem found = transactionTemplate.execute(status ->
+                mapper.findAddedJourneyItemByItemAndDateForUpdate(
+                    fixture.tripId(), fixture.itemId(), visitDate
+                )
+            );
+            assertEquals(added.getTripItemId(), found.getTripItemId());
+            assertNull(found.getAppointmentId());
+        } finally {
+            deleteTripItems(fixture.tripId());
+            jdbcTemplate.update(
+                "DELETE FROM appointments WHERE appointment_id IN (?, ?)",
+                morningAppointmentId,
+                eveningAppointmentId
+            );
+            jdbcTemplate.update(
+                "DELETE FROM event WHERE event_id = ?",
+                fixture.itemId()
+            );
+            deleteFixtureRows(fixture);
+        }
+    }
+
+    @Test
     void updateJourney_replacesRegionsAndDetectsDateConflict() {
         JourneyItemFixture fixture = createFixture();
         try {
