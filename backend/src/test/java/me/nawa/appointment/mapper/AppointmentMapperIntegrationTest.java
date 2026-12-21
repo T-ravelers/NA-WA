@@ -24,6 +24,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * findMyOngoingAppointments의 scope 분기(진행 중만 / 취소 제외 전체)와 정렬,
@@ -238,6 +240,68 @@ class AppointmentMapperIntegrationTest {
 
             assertEquals(fixture.expectedOrder(), paged);
         });
+    }
+
+    /**
+     * 같은 여정에서 내가 자리를 잡은 약속과 시간이 겹치는지 본다(#410). 구간은
+     * [시작, 끝)이라 끝과 시작이 같은 시각이면 겹치지 않는다. 나간 참여, 취소된 약속,
+     * 다른 여정의 약속은 보지 않는다.
+     */
+    @Test
+    void existsOverlappingAppointmentInTrip_halfOpenAndScopedToHeldSeatsInTrip() {
+        transactionTemplate.executeWithoutResult(status -> {
+            status.setRollbackOnly();
+            long memberId = insertMember();
+            long itemId = insertVisibleEventItem(memberId);
+            long tripId = insertTrip(memberId);
+            long otherTripId = insertTrip(memberId);
+            LocalDateTime day = LocalDateTime.of(2026, 8, 22, 0, 0);
+
+            // 10~12시 ACTIVE, 15~17시 PENDING
+            insertMembership(insertAppointment(
+                    itemId, memberId, "RECRUITING", day.plusHours(10)),
+                    memberId, tripId, "ACTIVE");
+            insertMembership(insertAppointment(
+                    itemId, memberId, "RECRUITING", day.plusHours(15)),
+                    memberId, tripId, "PENDING");
+            // 19~21시 나감, 7~9시 취소됨, 13~15시 다른 여정
+            insertMembership(insertAppointment(
+                    itemId, memberId, "RECRUITING", day.plusHours(19)),
+                    memberId, tripId, "LEFT");
+            insertMembership(insertAppointment(
+                    itemId, memberId, "CANCELLED", day.plusHours(7)),
+                    memberId, tripId, "ACTIVE");
+            insertMembership(insertAppointment(
+                    itemId, memberId, "RECRUITING", day.plusHours(13)),
+                    memberId, otherTripId, "ACTIVE");
+
+            assertTrue(overlaps(memberId, tripId, day, 11, 13));
+            assertTrue(overlaps(memberId, tripId, day, 9, 11));
+            assertTrue(overlaps(memberId, tripId, day, 16, 18));
+            // 끝과 시작이 붙으면 겹치지 않는다.
+            assertFalse(overlaps(memberId, tripId, day, 12, 14));
+            assertFalse(overlaps(memberId, tripId, day, 9, 10));
+            // 나간 참여, 취소된 약속, 다른 여정의 약속은 보지 않는다.
+            assertFalse(overlaps(memberId, tripId, day, 20, 22));
+            assertFalse(overlaps(memberId, tripId, day, 7, 9));
+            assertTrue(overlaps(memberId, otherTripId, day, 13, 14));
+        });
+    }
+
+    private boolean overlaps(
+            long memberId, long tripId, LocalDateTime day, int startHour, int endHour) {
+        return appointmentMapper.existsOverlappingAppointmentInTrip(
+                memberId, tripId, day.plusHours(startHour), day.plusHours(endHour));
+    }
+
+    private void insertMembership(
+            long appointmentId, long memberId, long tripId, String membershipStatus) {
+        jdbcTemplate.update(
+                "INSERT INTO appointment_members "
+                        + "(appointment_id, member_id, trip_id, membership_status, left_at) "
+                        + "VALUES (?, ?, ?, ?, "
+                        + "IF(? = 'LEFT', CURRENT_TIMESTAMP, NULL))",
+                appointmentId, memberId, tripId, membershipStatus, membershipStatus);
     }
 
     private record ListFixture(long itemId, List<Long> expectedOrder) {

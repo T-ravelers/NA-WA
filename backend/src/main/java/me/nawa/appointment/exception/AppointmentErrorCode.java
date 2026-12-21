@@ -52,6 +52,11 @@ public enum AppointmentErrorCode implements ErrorCode {
             HttpStatus.CONFLICT,
             "APPOINTMENT-009",
             "활동이 끝난 뒤에 출석을 확정할 수 있습니다."
+    ),
+    APPOINTMENT_TIME_OVERLAP(
+            HttpStatus.CONFLICT,
+            "APPOINTMENT-010",
+            "같은 여정에 시간이 겹치는 약속이 있습니다."
     );
 
     private final HttpStatus status;
