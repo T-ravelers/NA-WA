@@ -18,7 +18,9 @@ import me.nawa.member.dto.MerchantRegisterRequest;
 import me.nawa.member.dto.OnboardingProfileRequest;
 import me.nawa.member.dto.UpdateMemberProfileRequest;
 import me.nawa.member.mapper.MemberMapper;
+import me.nawa.member.dto.WithdrawalBlockersResponse;
 import me.nawa.member.service.MemberProfileService;
+import me.nawa.member.service.MemberWithdrawalService;
 import me.nawa.notification.service.NotificationService;
 import me.nawa.notification.service.PushSubscriptionService;
 import me.nawa.settlement.service.SettlementCreationService;
@@ -400,6 +402,21 @@ class SwaggerConfigTest {
                 @Override
                 public MemberAppointmentProfileResponse getAppointmentProfile(
                         long viewerId, long memberId) {
+                    throw new UnsupportedOperationException();
+                }
+            };
+        }
+
+        @Bean
+        MemberWithdrawalService memberWithdrawalService() {
+            return new MemberWithdrawalService() {
+                @Override
+                public WithdrawalBlockersResponse getBlockers(long memberId) {
+                    throw new UnsupportedOperationException();
+                }
+
+                @Override
+                public void withdraw(long memberId) {
                     throw new UnsupportedOperationException();
                 }
             };

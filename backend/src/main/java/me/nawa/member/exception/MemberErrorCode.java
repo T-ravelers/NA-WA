@@ -66,6 +66,12 @@ public enum MemberErrorCode implements ErrorCode {
             HttpStatus.FORBIDDEN,
             "MEMBER-010",
             "같은 약속의 참여자이거나 모집 중인 약속의 참여자인 회원의 프로필만 볼 수 있습니다."
+    ),
+
+    WITHDRAWAL_BLOCKED(
+            HttpStatus.CONFLICT,
+            "MEMBER-011",
+            "탈퇴하기 전에 정리해야 할 항목이 있습니다."
     );
 
     private final HttpStatus status;
