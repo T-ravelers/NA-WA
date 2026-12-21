@@ -290,9 +290,9 @@ public class JourneyService {
     // AppointmentService.createAppointment가 한다.
     //
     // 두 값을 나눠서 준다. exists는 여정 담기(POST items)가 거절되는 조건이고,
-    // appointmentLinked는 약속 생성이 거절되는 조건이다. 담아만 둔 자리는 약속
-    // 항목으로 승격되므로 약속 생성을 막지 않는다 — 둘을 한 값으로 합치면 담아 둔
-    // 장소로는 약속을 만들 수 없게 된다.
+    // appointmentLinked는 그 자리에 약속 카드가 있는지 알려 주는 안내용이다. 약속
+    // 생성의 거절 조건이 아니다 — 같은 장소라도 시간이 다르면 약속을 여러 개 잡을 수
+    // 있고(V25), 약속끼리는 시간이 겹칠 때만 APPOINTMENT-010으로 거절한다.
     @Transactional(readOnly = true)
     public JourneyItemExistsResponse existsJourneyItem(
         Long memberId,

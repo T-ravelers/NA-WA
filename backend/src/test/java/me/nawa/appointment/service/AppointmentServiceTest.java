@@ -269,7 +269,7 @@ class AppointmentServiceTest {
                         .endDate(JOURNEY_END_DATE)
                         .build()
         );
-        when(journeyMapper.findJourneyItemByItemAndDateForUpdate(1L, 100L, VISIT_DATE))
+        when(journeyMapper.findAddedJourneyItemByItemAndDateForUpdate(1L, 100L, VISIT_DATE))
                 .thenReturn(JourneyItem.builder()
                         .tripItemId(70L)
                         .tripId(1L)
@@ -299,10 +299,10 @@ class AppointmentServiceTest {
         verify(journeyMapper, never()).insertConfirmedJourneyItem(any());
     }
 
-    // 그 자리에 다른 약속이 이미 걸려 있으면 승격할 수 없다. 약속 행을 만들기 전에
-    // 미리 거른다.
+    // 같은 날 같은 장소에 다른 약속 카드가 이미 있어도(카페 10시) 이 약속(19시)은 막지
+    // 않고 카드를 따로 만든다(#410). 담기 카드만 찾으므로 약속 카드는 조회에 걸리지 않는다.
     @Test
-    void createAppointment_journeyItemHasOtherAppointment_rejectsRequest() {
+    void createAppointment_sameItemDateHasOtherAppointment_createsSeparateCard() {
         AppointmentCreateRequest request = validRequest();
         when(appointmentMapper.findAvailableItem(
                 eq(100L), any(LocalDate.class))).thenReturn(availableEvent());
@@ -314,23 +314,59 @@ class AppointmentServiceTest {
                         .endDate(JOURNEY_END_DATE)
                         .build()
         );
-        when(journeyMapper.findJourneyItemByItemAndDateForUpdate(1L, 100L, VISIT_DATE))
-                .thenReturn(JourneyItem.builder()
-                        .tripItemId(70L)
+        when(journeyMapper.findAddedJourneyItemByItemAndDateForUpdate(1L, 100L, VISIT_DATE))
+                .thenReturn(null);
+        stubInsertAppointment(10L);
+        stubInsertAppointmentMember(20L);
+        when(depositMapper.insert(any())).thenReturn(1);
+        when(walletTransferService.transferToSystemWallet(
+                eq(1L), eq(1L), eq(SystemWalletCode.DEPOSIT_POOL),
+                eq(BigDecimal.valueOf(10_000)),
+                eq(TransferType.DEPOSIT_HOLD.name()), anyString()
+        )).thenReturn(500L);
+        when(depositMapper.markHeld(any(), eq(500L), any())).thenReturn(1);
+        when(appointmentMapper.markMemberActive(20L)).thenReturn(1);
+        when(appointmentMapper.updateAppointmentStatus(
+                10L, AppointmentStatus.PAYMENT_PENDING, AppointmentStatus.RECRUITING
+        )).thenReturn(1);
+
+        appointmentService.createAppointment(1L, request);
+
+        ArgumentCaptor<JourneyItem> item = ArgumentCaptor.forClass(JourneyItem.class);
+        verify(journeyMapper).insertConfirmedJourneyItem(item.capture());
+        assertEquals(10L, item.getValue().getAppointmentId());
+        verify(journeyMapper, never()).promoteJourneyItemToAppointment(any(), any());
+    }
+
+    // 같은 여정에서 이미 자리를 잡은 약속과 활동 시간이 겹치면 약속 행을 만들기 전에 거절한다.
+    @Test
+    void createAppointment_timeOverlapsAnotherAppointmentInTrip_rejectsRequest() {
+        AppointmentCreateRequest request = validRequest();
+        when(appointmentMapper.findAvailableItem(
+                eq(100L), any(LocalDate.class))).thenReturn(availableEvent());
+        when(journeyMapper.findJourneyByIdForUpdate(1L)).thenReturn(
+                Journey.builder()
                         .tripId(1L)
-                        .itemId(100L)
-                        .visitDate(VISIT_DATE)
-                        .tripItemStatus("CONFIRMED")
-                        .appointmentId(99L)
-                        .build());
+                        .memberId(1L)
+                        .startDate(JOURNEY_START_DATE)
+                        .endDate(JOURNEY_END_DATE)
+                        .build()
+        );
+        when(appointmentMapper.existsOverlappingAppointmentInTrip(
+                1L,
+                1L,
+                LocalDateTime.of(VISIT_DATE, LocalTime.of(18, 30)),
+                LocalDateTime.of(VISIT_DATE, LocalTime.of(22, 0))
+        )).thenReturn(true);
 
         BusinessException exception = assertThrows(
                 BusinessException.class,
                 () -> appointmentService.createAppointment(1L, request)
         );
 
-        assertEquals(JourneyErrorCode.JOURNEY_ITEM_DUPLICATE, exception.getErrorCode());
+        assertEquals(AppointmentErrorCode.APPOINTMENT_TIME_OVERLAP, exception.getErrorCode());
         verify(appointmentMapper, never()).insertAppointment(any());
+        verify(journeyMapper, never()).insertConfirmedJourneyItem(any());
     }
 
     // 사전 검사와 승격 사이에 다른 세션이 같은 자리를 약속으로 차지하면 승격이 0을
@@ -348,7 +384,7 @@ class AppointmentServiceTest {
                         .endDate(JOURNEY_END_DATE)
                         .build()
         );
-        when(journeyMapper.findJourneyItemByItemAndDateForUpdate(1L, 100L, VISIT_DATE))
+        when(journeyMapper.findAddedJourneyItemByItemAndDateForUpdate(1L, 100L, VISIT_DATE))
                 .thenReturn(JourneyItem.builder()
                         .tripItemId(70L)
                         .tripId(1L)
@@ -774,7 +810,7 @@ class AppointmentServiceTest {
         givenJoinableJourney();
         Appointment appointment = appointment(10L, AppointmentStatus.RECRUITING);
         givenJoinableAppointment(appointment);
-        when(journeyMapper.findJourneyItemByItemAndDateForUpdate(TRIP_ID, 100L, VISIT_DATE))
+        when(journeyMapper.findAddedJourneyItemByItemAndDateForUpdate(TRIP_ID, 100L, VISIT_DATE))
                 .thenReturn(null);
 
         appointmentService.joinAppointment(2L, 10L, joinRequest());
@@ -794,13 +830,12 @@ class AppointmentServiceTest {
 
     @Test
     void joinAppointment_itemAlreadyAddedToJourney_promotesItInsteadOfRejecting() {
-        // "Add to journey"로 이미 담아 둔 자리다. (trip_id, item_id, visit_date)가
-        // UNIQUE라 새 행을 넣을 수 없는데, 담아 뒀다는 이유로 참여가 막히면 앞뒤가
-        // 맞지 않는다 — 그 행을 약속 항목으로 올린다.
+        // "Add to journey"로 이미 담아 둔 자리다. 담기 카드는 그날 그 장소에 한 장이라
+        // 새로 넣지 않고 그 카드를 약속 항목으로 올린다.
         givenJoinableJourney();
         Appointment appointment = appointment(10L, AppointmentStatus.RECRUITING);
         givenJoinableAppointment(appointment);
-        when(journeyMapper.findJourneyItemByItemAndDateForUpdate(TRIP_ID, 100L, VISIT_DATE))
+        when(journeyMapper.findAddedJourneyItemByItemAndDateForUpdate(TRIP_ID, 100L, VISIT_DATE))
                 .thenReturn(JourneyItem.builder()
                         .tripItemId(900L)
                         .tripId(TRIP_ID)
@@ -812,6 +847,49 @@ class AppointmentServiceTest {
         appointmentService.joinAppointment(2L, 10L, joinRequest());
 
         verify(journeyMapper).promoteJourneyItemToAppointment(900L, 10L);
+        verify(journeyMapper, never()).insertConfirmedJourneyItem(any());
+    }
+
+    @Test
+    void createAndJoinAppointment_readCommittedForOverlapCheck() throws Exception {
+        // REPEATABLE READ면 잠금 앞의 조회가 스냅샷을 고정해 동시 요청의 새 약속을 못 본다.
+        for (java.lang.reflect.Method method : List.of(
+                AppointmentService.class.getMethod(
+                        "createAppointment", Long.class, AppointmentCreateRequest.class),
+                AppointmentService.class.getMethod(
+                        "joinAppointment", Long.class, Long.class, AppointmentJoinRequest.class)
+        )) {
+            assertEquals(
+                    org.springframework.transaction.annotation.Isolation.READ_COMMITTED,
+                    method.getAnnotation(
+                            org.springframework.transaction.annotation.Transactional.class
+                    ).isolation(),
+                    method.getName());
+        }
+    }
+
+    @Test
+    void joinAppointment_timeOverlapsAnotherAppointmentInTrip_rejectsJoin() {
+        givenJoinableJourney();
+        Appointment appointment = appointment(10L, AppointmentStatus.RECRUITING);
+        when(appointmentMapper.findAppointmentByIdForUpdate(10L))
+                .thenReturn(appointment);
+        when(appointmentMapper.findMemberByAppointmentAndMemberForUpdate(10L, 2L))
+                .thenReturn(null);
+        when(appointmentMapper.existsOverlappingAppointmentInTrip(
+                2L,
+                TRIP_ID,
+                appointment.getActivityStartAt(),
+                appointment.getActivityEndAt()
+        )).thenReturn(true);
+
+        BusinessException exception = assertThrows(
+                BusinessException.class,
+                () -> appointmentService.joinAppointment(2L, 10L, joinRequest())
+        );
+
+        assertEquals(AppointmentErrorCode.APPOINTMENT_TIME_OVERLAP, exception.getErrorCode());
+        verify(appointmentMapper, never()).insertAppointmentMember(any());
         verify(journeyMapper, never()).insertConfirmedJourneyItem(any());
     }
 

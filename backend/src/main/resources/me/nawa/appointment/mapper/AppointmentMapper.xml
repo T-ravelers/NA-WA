@@ -266,6 +266,22 @@
         FOR UPDATE
     </select>
 
+    <select id="existsOverlappingAppointmentInTrip" resultType="boolean">
+        SELECT EXISTS(
+            SELECT 1
+            FROM appointment_members am
+            JOIN appointments a ON a.appointment_id = am.appointment_id
+            WHERE am.member_id = #{memberId}
+              AND am.trip_id = #{tripId}
+              AND am.membership_status IN ('PENDING', 'ACTIVE')
+              AND am.deleted_at IS NULL
+              AND a.appointment_status &lt;&gt; 'CANCELLED'
+              AND a.deleted_at IS NULL
+              AND a.activity_start_at &lt; #{endAt}
+              AND a.activity_end_at &gt; #{startAt}
+        )
+    </select>
+
     <select id="findMemberByAppointmentAndMemberForUpdate"
             resultType="me.nawa.appointment.domain.AppointmentMember">
         SELECT

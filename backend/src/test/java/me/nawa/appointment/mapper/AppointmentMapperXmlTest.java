@@ -38,6 +38,9 @@ class AppointmentMapperXmlTest {
                 "me.nawa.appointment.mapper.AppointmentMapper.searchAppointments"
         ));
         assertTrue(configuration.hasStatement(
+                "me.nawa.appointment.mapper.AppointmentMapper.existsOverlappingAppointmentInTrip"
+        ));
+        assertTrue(configuration.hasStatement(
                 "me.nawa.appointment.mapper.AppointmentMapper.countAppointments"
         ));
         assertTrue(configuration.hasStatement(

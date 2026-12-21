@@ -80,6 +80,16 @@ public interface AppointmentMapper {
             @Param("appointmentId") Long appointmentId
     );
 
+    // 같은 여정에서 내가 자리를 잡고 있는(PENDING·ACTIVE) 취소되지 않은 약속 중 활동 시간이
+    // [startAt, endAt)과 겹치는 것이 있는지 본다. 끝과 시작이 같은 시각이면 겹치지 않는다.
+    // 여정끼리는 날짜가 겹치지 않으므로(#626) 같은 날 약속은 모두 한 여정 안에 있다.
+    boolean existsOverlappingAppointmentInTrip(
+            @Param("memberId") Long memberId,
+            @Param("tripId") Long tripId,
+            @Param("startAt") LocalDateTime startAt,
+            @Param("endAt") LocalDateTime endAt
+    );
+
     AppointmentMember findMemberByAppointmentAndMemberForUpdate(
             @Param("appointmentId") Long appointmentId,
             @Param("memberId") Long memberId

@@ -187,10 +187,11 @@ DB에 실제로 반영된 값만 사용하므로 활동 시작 후 최대 60초�
 날짜 안에서만 성립합니다.
 
 `tripId`는 요청 회원이 소유한 Journey여야 하고, `visitDate`는 그 Journey의
-`startDate`~`endDate` 안이어야 하며, 같은 `(tripId, itemId, visitDate)` 자리에
-**다른 약속이** 이미 걸려 있으면 안 됩니다 — 위반 시 각각 `JOURNEY-002`,
-`JOURNEY-007`, `JOURNEY-004`를 반환합니다([JOURNEY_API.md](./JOURNEY_API.md) 참고).
-`Add to journey`로 담아만 둔 자리는 막지 않습니다(아래 참고).
+`startDate`~`endDate` 안이어야 합니다 — 위반 시 각각 `JOURNEY-002`,
+`JOURNEY-007`을 반환합니다([JOURNEY_API.md](./JOURNEY_API.md) 참고).
+같은 `(tripId, itemId, visitDate)`에 다른 약속이 이미 있어도 막지 않습니다. 같은
+카페의 10시와 19시처럼 시간이 다르면 둘 다 잡을 수 있습니다. 대신 [시간이 겹치는
+약속](#같은-여정-안-시간-겹침)은 거절합니다.
 
 `visitDate`는 **항목 자체의 운영 기간** 안이기도 해야 하며, 벗어나면 `JOURNEY-012`
 입니다. 이 규칙은 Journey 일정 추가와 완전히 같고 같은 코드
@@ -217,6 +218,24 @@ DB에 실제로 반영된 값만 사용하므로 활동 시작 후 최대 60초�
 담아 뒀다는 이유로 참여는 되는데 생성만 막히면 앞뒤가 맞지 않기 때문입니다. 승격은
 새 행을 넣는 것과 달리 회원이 담을 때 정한 `display_order`와 `note`를 그대로 둡니다.
 담아 둔 항목이 없을 때만 `ADDED`를 거치지 않고 곧바로 `CONFIRMED` 행을 넣습니다.
+같은 날 같은 장소에 다른 약속 카드가 이미 있어도 이 약속의 카드를 따로 만듭니다.
+
+### 같은 여정 안 시간 겹침
+
+약속 생성과 참여는 같은 Journey에서 내가 자리를 잡고 있는 약속과 활동 시간이 겹치면
+`409 Conflict`, `APPOINTMENT-010`으로 거절합니다. 몸은 하나라 같은 시각에 두 곳에 있을
+수 없기 때문입니다.
+
+- 비교 대상: 같은 `tripId`에 걸린 내 참여 중 `membership_status`가 `PENDING`·`ACTIVE`이고
+  약속이 `CANCELLED`가 아닌 것. 방장은 생성 직후 `PENDING`이라 포함됩니다.
+- 구간은 `[activity_start_at, activity_end_at)`입니다. **끝과 시작이 같은 시각이면 겹치지
+  않습니다** — 10~12시 다음에 12~14시를 잡을 수 있습니다.
+- 범위를 Journey 하나로 좁히는 것은 한 회원의 Journey끼리 기간이 겹치지 않기 때문입니다
+  ([JOURNEY_API.md](./JOURNEY_API.md#journey-기간-겹침)). 같은 날 약속은 모두 한
+  Journey 안에 있습니다. 그 규칙 전에 이미 기간이 겹쳐 저장된 Journey끼리는 서로의
+  약속을 보지 않습니다.
+- 생성·참여 모두 판정 전에 Journey 행을 `FOR UPDATE`로 잠그므로, 같은 Journey에 겹치는
+  약속 두 개를 동시에 요청해도 하나만 통과합니다.
 
 ## 참여 요청과 취소
 
@@ -243,10 +262,10 @@ DB에 실제로 반영된 값만 사용하므로 활동 시작 후 최대 60초�
 참여가 성사되면 같은 트랜잭션에서 참여자의 여정에도 항목(`trip_items`)을
 `CONFIRMED`로 겁니다. 참여자가 **이미 `Add to journey`로 같은 장소를 같은 날짜에
 담아 둔 경우**에는 새 행을 만들지 않고 그 행을 약속 항목으로 올립니다
-(`appointment_id`·`confirmed_at`을 채우고 `CONFIRMED`로). `(trip_id, item_id,
-visit_date)`가 살아 있는 행에 대해 UNIQUE라 새 행을 넣을 수 없는데, 담아 뒀다는
-이유로 참여가 막히면 앞뒤가 맞지 않기 때문입니다. 그 자리에 **다른** 약속이 이미
-걸려 있으면 `JOURNEY-004`로 거절합니다.
+(`appointment_id`·`confirmed_at`을 채우고 `CONFIRMED`로). 담기 카드(약속 없음)는
+`(trip_id, item_id, visit_date)`마다 한 장이라(V25) 새로 넣지 않고 올립니다. 그 자리에
+다른 약속 카드가 이미 있어도 거절하지 않고 이 약속의 카드를 따로 만듭니다. 시간이
+겹치면 [`APPOINTMENT-010`](#같은-여정-안-시간-겹침)으로 거절합니다.
 
 참여 성공 시 보증금 예치와 `ACTIVE` 전환이 같은 트랜잭션에서 함께 끝나므로,
 방장이 아닌 회원의 참여 취소는 실질적으로 `ACTIVE` 상태에서 일어납니다.

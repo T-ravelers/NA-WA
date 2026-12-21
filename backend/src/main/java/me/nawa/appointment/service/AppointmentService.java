@@ -37,6 +37,7 @@ import me.nawa.wallet.service.WalletTransferService;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -82,7 +83,11 @@ public class AppointmentService {
     private final JourneyMapper journeyMapper;
     private final ApplicationEventPublisher eventPublisher;
 
-    @Transactional
+    // 시간 겹침 판정은 여정 행 잠금 뒤에 커밋된 최신 약속을 읽어야 한다. REPEATABLE READ는
+    // 첫 일반 조회 시점에 스냅샷을 고정하는데, 생성은 잠금 앞에서 항목을 일반 조회한다.
+    // 그러면 같은 여정의 동시 요청이 앞 요청의 약속을 못 본 채 통과한다. 그래서 격리 수준을
+    // 명시한다(JourneyService.createJourney와 같은 이유).
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Appointment createAppointment(
             Long memberId,
             AppointmentCreateRequest request) {
@@ -95,6 +100,8 @@ public class AppointmentService {
                 request.getVisitDate(), request.getActivityStartTime());
         LocalDateTime activityEndAt = LocalDateTime.of(
                 request.getVisitDate(), request.getActivityEndTime());
+        rejectOverlappingAppointment(
+                memberId, request.getTripId(), activityStartAt, activityEndAt);
 
         Appointment appointment = Appointment.builder()
                 .itemId(request.getItemId())
@@ -152,7 +159,9 @@ public class AppointmentService {
         return toDetailResponse(appointment, members);
     }
 
-    @Transactional
+    // createAppointment와 같은 이유로 READ COMMITTED다. 지금은 잠금 앞에 일반 조회가 없지만,
+    // 하나라도 생기면 조용히 겹침을 놓친다.
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public AppointmentMemberResponse joinAppointment(
             Long memberId,
             Long appointmentId,
@@ -182,6 +191,11 @@ public class AppointmentService {
         // 약속 목록(am.trip_id IS NOT NULL로 거른다)에서 빠지고 QR 공동결제도 거절한다.
         Long tripId = request.getTripId();
         validateJoinJourneyLink(memberId, appointment, tripId);
+        rejectOverlappingAppointment(
+                memberId,
+                tripId,
+                appointment.getActivityStartAt(),
+                appointment.getActivityEndAt());
 
         AppointmentMember member;
         if (existing == null) {
@@ -930,17 +944,25 @@ public class AppointmentService {
                     JourneyErrorCode.JOURNEY_ITEM_DATE_OUT_OF_RANGE
             );
         }
-        // 담아만 둔 자리는 막지 않는다 — linkJourneyItem이 약속 항목으로 올린다.
-        // 담아 뒀다는 이유로 약속 생성이 막히면 참여와 앞뒤가 맞지 않는다. 여기서
-        // 걸러 내는 것은 다른 약속이 이미 걸린 자리뿐이다. 존재만 보는 조회 대신
-        // 행을 잠그고 가져와, 그 사이 다른 세션이 같은 자리를 차지하지 못하게 한다.
-        JourneyItem existingItem = journeyMapper.findJourneyItemByItemAndDateForUpdate(
-                request.getTripId(),
-                request.getItemId(),
-                request.getVisitDate()
-        );
-        if (existingItem != null && existingItem.getAppointmentId() != null) {
-            throw new BusinessException(JourneyErrorCode.JOURNEY_ITEM_DUPLICATE);
+        // 같은 날 같은 장소에 이미 다른 약속이 걸려 있어도 막지 않는다. 같은 카페의
+        // 10시와 19시처럼 시간이 다르면 둘 다 잡을 수 있고(#410), 시간이 겹치는지는
+        // rejectOverlappingAppointment가 본다.
+    }
+
+    /**
+     * 같은 여정에서 내가 자리를 잡고 있는 약속과 활동 시간이 겹치면 거절한다. 몸은 하나라
+     * 같은 시각에 두 곳에 있을 수 없다. 범위를 여정 하나로 좁히는 것은 여정끼리 날짜가
+     * 겹치지 않아서다(#626). 생성·참여 모두 이 앞에서 여정 행을 잠그므로 같은 여정의 동시
+     * 요청은 줄을 서고, 뒤 요청은 앞 요청이 넣은 약속을 보고 판정한다.
+     */
+    private void rejectOverlappingAppointment(
+            Long memberId,
+            Long tripId,
+            LocalDateTime startAt,
+            LocalDateTime endAt) {
+        if (appointmentMapper.existsOverlappingAppointmentInTrip(
+                memberId, tripId, startAt, endAt)) {
+            throw new BusinessException(AppointmentErrorCode.APPOINTMENT_TIME_OVERLAP);
         }
     }
 
@@ -974,25 +996,22 @@ public class AppointmentService {
      * 회원의 여정에 약속을 건다. 방장의 생성과 참여자의 참여가 같은 경로를 쓴다 —
      * 어느 쪽이든 "그 장소를 그 날짜로 여정에 건다"는 동작이 같기 때문이다.
      *
-     * (trip_id, item_id, visit_date)는 살아 있는 행에 대해 UNIQUE라, 그 장소를 이미
-     * 같은 날짜로 담아 둔 회원은 새 행을 넣을 수 없다 — 담아 뒀다는 이유로 약속이
-     * 막히면 앞뒤가 맞지 않으므로, 그 행을 약속 항목으로 올린다. 승격은 새로 넣는
-     * 것과 달리 회원이 담을 때 정한 표시 순서와 메모를 그대로 둔다. 다른 약속이
-     * 이미 걸려 있을 때만 중복으로 거절한다.
+     * 그 장소를 같은 날짜로 담아 둔 카드(약속 없음)가 있으면 새로 넣지 않고 그 카드를
+     * 약속 항목으로 올린다. 담기 카드는 (trip_id, item_id, visit_date)마다 한 장이고,
+     * 승격은 회원이 담을 때 정한 표시 순서와 메모를 그대로 둔다. 같은 날 같은 장소에
+     * 다른 약속 카드가 이미 있어도 이 약속의 카드를 따로 만든다(#410) — 같은 약속이
+     * 한 여정에 두 장 생기는 것은 uq_trip_items_trip_appointment가 막는다.
      */
     private void linkJourneyItem(Appointment appointment, Long tripId) {
         LocalDate visitDate = appointment.getActivityStartAt().toLocalDate();
-        JourneyItem existingItem = journeyMapper.findJourneyItemByItemAndDateForUpdate(
+        JourneyItem addedItem = journeyMapper.findAddedJourneyItemByItemAndDateForUpdate(
                 tripId,
                 appointment.getItemId(),
                 visitDate
         );
-        if (existingItem != null) {
-            if (appointment.getAppointmentId().equals(existingItem.getAppointmentId())) {
-                return;
-            }
+        if (addedItem != null) {
             if (journeyMapper.promoteJourneyItemToAppointment(
-                    existingItem.getTripItemId(),
+                    addedItem.getTripItemId(),
                     appointment.getAppointmentId()
             ) != 1) {
                 throw new BusinessException(JourneyErrorCode.JOURNEY_ITEM_DUPLICATE);
