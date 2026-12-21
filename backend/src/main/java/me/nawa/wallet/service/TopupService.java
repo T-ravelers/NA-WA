@@ -22,4 +22,10 @@ public interface TopupService {
     StripeTopupStatusResponse getStripeTopupStatus(long memberId, Long topupId);
 
     StripeWebhookResponse applyStripeWebhookEvent(String payload, String signatureHeader);
+
+    /**
+     * 회원 탈퇴(#256)가 지갑을 닫기 전에 회원의 결제 대기(QUOTED) 충전을 Stripe에서 취소한다.
+     * 이미 결제된 충전은 취소되지 않고, 그 최신 상태를 반영해 지갑에 적립한다.
+     */
+    void cancelQuotedTopups(long memberId);
 }

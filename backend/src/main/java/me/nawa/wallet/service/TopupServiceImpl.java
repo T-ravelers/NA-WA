@@ -1,5 +1,6 @@
 package me.nawa.wallet.service;
 
+import com.stripe.exception.InvalidRequestException;
 import com.stripe.exception.SignatureVerificationException;
 import com.stripe.exception.StripeException;
 import com.stripe.model.Event;
@@ -289,6 +290,39 @@ public class TopupServiceImpl implements TopupService {
         applyProviderUpdate(topup, paymentIntent.getStatus(), isFailureEvent);
 
         return new StripeWebhookResponse(true, false);
+    }
+
+    // 회원 탈퇴(#256)의 0단계. provider_status는 폴링·웹훅 때만 바뀌므로, 카드 결제가 이미 끝났어도
+    // DB에는 requires_payment_method로 남아 있을 수 있다. 그래서 DB 상태를 믿지 않고 Stripe에서 취소한다.
+    // Stripe의 취소는 원자적이라 이미 결제된 건은 거절되고, 그때는 최신 상태를 반영해(적립) 잔액이 탈퇴를 막는다.
+    // 취소한 PaymentIntent는 다시 결제할 수 없으므로, 지갑이 닫힌 뒤 이 충전이 들어오는 일이 없다.
+    // 충전 행을 잠근 뒤 지갑을 잠그는 순서는 폴링·웹훅과 같다.
+    @Override
+    @Transactional
+    public void cancelQuotedTopups(long memberId) {
+        Wallet wallet = walletMapper.findByMemberId(memberId);
+        if (wallet == null) {
+            return;
+        }
+        for (WalletTopup topup : walletTopupMapper.findQuotedByWalletIdForUpdate(wallet.getWalletId())) {
+            applyProviderUpdate(topup, cancelOrLatestStatus(topup.getProviderPaymentId()), false);
+        }
+    }
+
+    private String cancelOrLatestStatus(String providerPaymentId) {
+        try {
+            return stripeClient.cancelPaymentIntent(providerPaymentId).getStatus();
+        } catch (InvalidRequestException e) {
+            if (!"payment_intent_unexpected_state".equals(e.getCode())) {
+                log.error("[Stripe] PaymentIntent 취소 실패, providerPaymentId={}", providerPaymentId, e);
+                throw new BusinessException(WalletErrorCode.STRIPE_UNAVAILABLE);
+            }
+            // 이미 결제됐거나(succeeded) 처리 중(processing)이라 취소할 수 없다
+            return retrieveOrThrow(providerPaymentId).getStatus();
+        } catch (StripeException e) {
+            log.error("[Stripe] PaymentIntent 취소 실패, providerPaymentId={}", providerPaymentId, e);
+            throw new BusinessException(WalletErrorCode.STRIPE_UNAVAILABLE);
+        }
     }
 
     // 이벤트 payload에서 PaymentIntent 객체를 꺼낸다. payment_intent.* 이벤트가 아니거나 역직렬화에 실패하면 null

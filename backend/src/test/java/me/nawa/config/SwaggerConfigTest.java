@@ -347,6 +347,11 @@ class SwaggerConfigTest {
                 public StripeWebhookResponse applyStripeWebhookEvent(String payload, String signatureHeader) {
                     throw new UnsupportedOperationException();
                 }
+
+                @Override
+                public void cancelQuotedTopups(long memberId) {
+                    throw new UnsupportedOperationException();
+                }
             };
         }
     }

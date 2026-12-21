@@ -16,10 +16,18 @@ public interface MemberWithdrawalMapper {
     /** 회원 행을 잠그고 상태를 돌려준다. 없거나 지워진 회원이면 null이다. */
     String lockMemberStatus(@Param("memberId") long memberId);
 
-    /** walletId가 null이면 지갑 항목은 열려 있지 않은 것으로 본다. */
+    /**
+     * walletId가 null이면 지갑 항목은 열려 있지 않은 것으로 본다.
+     *
+     * @param anyQuotedTopup {@code false}면 Stripe 결제가 진행 중인 충전만 막는다(조회 API). 카드 입력 전
+     *                       충전은 탈퇴가 Stripe에서 취소하므로 회원에게 막는 항목으로 보이지 않는다.
+     *                       {@code true}면 결제 대기(QUOTED) 충전이 하나라도 남으면 막는다(지갑을 닫는 판정).
+     *                       취소한 뒤에도 남은 충전은 취소가 거절됐거나 그사이 새로 만든 것이다.
+     */
     WithdrawalCheck findWithdrawalCheck(
             @Param("memberId") long memberId,
-            @Param("walletId") Long walletId);
+            @Param("walletId") Long walletId,
+            @Param("anyQuotedTopup") boolean anyQuotedTopup);
 
     List<Long> lockActiveQrCodes(@Param("walletId") long walletId);
 

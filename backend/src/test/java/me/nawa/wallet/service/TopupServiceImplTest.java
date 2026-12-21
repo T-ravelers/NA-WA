@@ -17,6 +17,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.stripe.exception.InvalidRequestException;
 import com.stripe.exception.SignatureVerificationException;
 import com.stripe.exception.StripeException;
 import com.stripe.model.Event;
@@ -843,5 +844,92 @@ class TopupServiceImplTest {
         assertFalse(response.alreadyProcessed());
         verify(walletTopupMapper).updateProviderStatus(88L, "processing");
         verifyNoInteractions(walletTransferMapper);
+    }
+
+    // ===== cancelQuotedTopups (회원 탈퇴 #256의 0단계) =====
+
+    @Test
+    void cancelQuotedTopups_doesNothing_whenMemberHasNoWallet() {
+        when(walletMapper.findByMemberId(1L)).thenReturn(null);
+
+        topupService.cancelQuotedTopups(1L);
+
+        verifyNoInteractions(stripeClient);
+    }
+
+    @Test
+    void cancelQuotedTopups_marksCancelled_whenStripeCancels() throws StripeException {
+        when(walletMapper.findByMemberId(1L)).thenReturn(new Wallet(100L, "KRW", BigDecimal.ZERO, "ACTIVE"));
+        when(walletTopupMapper.findQuotedByWalletIdForUpdate(100L))
+            .thenReturn(List.of(topupWithStatus(88L, 100L, "QUOTED", "requires_payment_method", null)));
+        when(stripeClient.cancelPaymentIntent("pi_88"))
+            .thenReturn(new StripePaymentIntent("pi_88", "secret", "canceled"));
+
+        topupService.cancelQuotedTopups(1L);
+
+        verify(walletTopupMapper).markCancelled(88L, "canceled");
+        verifyNoInteractions(walletTransferMapper);
+    }
+
+    // DB에는 결제 전으로 남았지만 Stripe에서는 이미 결제가 끝난 충전 — 취소가 거절되고 지갑에 적립한다
+    @Test
+    void cancelQuotedTopups_creditsWallet_whenTheTopupWasAlreadyPaid() throws StripeException {
+        when(walletMapper.findByMemberId(1L)).thenReturn(new Wallet(100L, "KRW", BigDecimal.ZERO, "ACTIVE"));
+        when(walletTopupMapper.findQuotedByWalletIdForUpdate(100L))
+            .thenReturn(List.of(topupWithStatus(88L, 100L, "QUOTED", "requires_payment_method", null)));
+        InvalidRequestException alreadyPaidOrProcessing = unexpectedState();
+        when(stripeClient.cancelPaymentIntent("pi_88")).thenThrow(alreadyPaidOrProcessing);
+        when(stripeClient.retrievePaymentIntent("pi_88"))
+            .thenReturn(new StripePaymentIntent("pi_88", "secret", "succeeded"));
+        when(walletMapper.findByWalletIdForUpdate(100L)).thenReturn(new Wallet(100L, "KRW", BigDecimal.ZERO, "ACTIVE"));
+        when(transactionNumberGenerator.generate()).thenReturn("TXN-20261221-ABCDEFGH");
+        doAnswer(invocation -> {
+            WalletTransfer transfer = invocation.getArgument(0);
+            transfer.setTransferId(999L);
+            return null;
+        }).when(walletTransferMapper).insert(any());
+
+        topupService.cancelQuotedTopups(1L);
+
+        verify(walletMapper).updateBalance(100L, BigDecimal.valueOf(10000));
+        verify(walletTopupMapper).markCompleted(eq(88L), eq(999L), eq("succeeded"), any(LocalDateTime.class));
+        verify(walletTopupMapper, never()).markCancelled(any(), any());
+    }
+
+    @Test
+    void cancelQuotedTopups_keepsQuoted_whenStripeIsStillProcessing() throws StripeException {
+        when(walletMapper.findByMemberId(1L)).thenReturn(new Wallet(100L, "KRW", BigDecimal.ZERO, "ACTIVE"));
+        when(walletTopupMapper.findQuotedByWalletIdForUpdate(100L))
+            .thenReturn(List.of(topupWithStatus(88L, 100L, "QUOTED", "requires_payment_method", null)));
+        InvalidRequestException alreadyPaidOrProcessing = unexpectedState();
+        when(stripeClient.cancelPaymentIntent("pi_88")).thenThrow(alreadyPaidOrProcessing);
+        when(stripeClient.retrievePaymentIntent("pi_88"))
+            .thenReturn(new StripePaymentIntent("pi_88", "secret", "processing"));
+
+        topupService.cancelQuotedTopups(1L);
+
+        verify(walletTopupMapper).updateProviderStatus(88L, "processing");
+        verify(walletTopupMapper, never()).markCancelled(any(), any());
+        verifyNoInteractions(walletTransferMapper);
+    }
+
+    @Test
+    void cancelQuotedTopups_throwsUnavailable_whenStripeFails() throws StripeException {
+        when(walletMapper.findByMemberId(1L)).thenReturn(new Wallet(100L, "KRW", BigDecimal.ZERO, "ACTIVE"));
+        when(walletTopupMapper.findQuotedByWalletIdForUpdate(100L))
+            .thenReturn(List.of(topupWithStatus(88L, 100L, "QUOTED", "requires_payment_method", null)));
+        when(stripeClient.cancelPaymentIntent("pi_88")).thenThrow(mock(StripeException.class));
+
+        BusinessException exception =
+            assertThrows(BusinessException.class, () -> topupService.cancelQuotedTopups(1L));
+
+        assertEquals(WalletErrorCode.STRIPE_UNAVAILABLE, exception.getErrorCode());
+        verify(walletTopupMapper, never()).markCancelled(any(), any());
+    }
+
+    private static InvalidRequestException unexpectedState() {
+        InvalidRequestException exception = mock(InvalidRequestException.class);
+        when(exception.getCode()).thenReturn("payment_intent_unexpected_state");
+        return exception;
     }
 }

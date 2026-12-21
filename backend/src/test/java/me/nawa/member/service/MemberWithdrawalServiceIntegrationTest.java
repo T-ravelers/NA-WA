@@ -22,12 +22,15 @@ import me.nawa.member.mapper.MemberMapper;
 import me.nawa.member.mapper.MemberWithdrawalMapper;
 import me.nawa.notification.mapper.PushSubscriptionMapper;
 import me.nawa.wallet.mapper.WalletMapper;
+import me.nawa.wallet.service.TopupService;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mockito;
 import org.mybatis.spring.SqlSessionFactoryBean;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.core.io.ClassPathResource;
@@ -57,6 +60,7 @@ class MemberWithdrawalServiceIntegrationTest {
     private static MemberWithdrawalService service;
     private static MemberMapper memberMapper;
     private static PushSubscriptionMapper pushSubscriptionMapper;
+    private static final TopupService topupService = Mockito.mock(TopupService.class);
 
     @BeforeAll
     static void setUpDatabase() throws Exception {
@@ -85,7 +89,8 @@ class MemberWithdrawalServiceIntegrationTest {
         service = new MemberWithdrawalServiceImpl(
             withdrawalMapper,
             walletMapper,
-            new MemberWithdrawalTransactions(withdrawalMapper, walletMapper)
+            new MemberWithdrawalTransactions(withdrawalMapper, walletMapper),
+            topupService
         );
         memberMapper = sqlSessionTemplate.getMapper(MemberMapper.class);
         pushSubscriptionMapper = sqlSessionTemplate.getMapper(PushSubscriptionMapper.class);
@@ -93,6 +98,20 @@ class MemberWithdrawalServiceIntegrationTest {
         transactionTemplate = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
         transactionTemplate.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         jdbcTemplate = new JdbcTemplate(dataSource);
+    }
+
+    /** 기본은 Stripe가 결제 대기 충전을 모두 취소해 주는 경우다. TopupServiceImplTest가 실제 처리를 본다. */
+    @BeforeEach
+    void stripeCancelsEveryQuotedTopup() {
+        Mockito.reset(topupService);
+        Mockito.doAnswer(invocation -> jdbcTemplate.update(
+            "UPDATE wallet_topups t"
+                + " JOIN wallets w ON w.wallet_id = t.wallet_id"
+                + " JOIN wallet_owners o ON o.wallet_owner_id = w.wallet_owner_id"
+                + " SET t.topup_status = 'CANCELLED', t.provider_status = 'canceled'"
+                + " WHERE o.member_id = ? AND t.topup_status = 'QUOTED'",
+            (Long) invocation.getArgument(0)
+        )).when(topupService).cancelQuotedTopups(Mockito.anyLong());
     }
 
     @AfterAll
@@ -197,6 +216,39 @@ class MemberWithdrawalServiceIntegrationTest {
 
             assertEquals("WITHDRAWN", queryString(
                 "SELECT member_status FROM members WHERE member_id = ?", memberId));
+        });
+    }
+
+    // Stripe가 취소를 거절했거나(이미 결제 진행 중) 취소 뒤 새 충전이 생긴 경우
+    @Test
+    void withdraw_isBlocked_whenAQuotedTopupSurvivesStripeCancellation() {
+        Mockito.reset(topupService);
+        inRollback(() -> {
+            long memberId = createMember();
+            long walletId = createWallet(memberId, BigDecimal.ZERO);
+            createTopup(walletId, "requires_payment_method");
+
+            BusinessException exception =
+                assertThrows(BusinessException.class, () -> service.withdraw(memberId));
+
+            assertEquals(MemberErrorCode.WITHDRAWAL_BLOCKED, exception.getErrorCode());
+            assertEquals("ACTIVE", queryString(
+                "SELECT wallet_status FROM wallets WHERE wallet_id = ?", walletId));
+            assertEquals("ACTIVE", queryString(
+                "SELECT member_status FROM members WHERE member_id = ?", memberId));
+        });
+    }
+
+    @Test
+    void withdraw_leavesTopupsAlone_whenSomethingElseBlocks() {
+        inRollback(() -> {
+            long memberId = createMember();
+            long walletId = createWallet(memberId, BigDecimal.ONE);
+            createTopup(walletId, "requires_payment_method");
+
+            assertThrows(BusinessException.class, () -> service.withdraw(memberId));
+
+            Mockito.verify(topupService, Mockito.never()).cancelQuotedTopups(Mockito.anyLong());
         });
     }
 
@@ -315,13 +367,15 @@ class MemberWithdrawalServiceIntegrationTest {
                 "resolved_at", LocalDateTime.now()
             ));
             createSettlement(other, memberId, "COMPLETED");
-            // 카드 입력 전에 떠난 충전은 만료도 취소 API도 없다. 막으면 영영 탈퇴하지 못한다
-            createTopup(walletId, "requires_payment_method");
+            // 카드 입력 전 충전은 막는 항목으로 보이지 않는다. 탈퇴가 Stripe에서 취소한다
+            long topupId = createTopup(walletId, "requires_payment_method");
 
             assertEquals(List.of(), service.getBlockers(memberId).getBlockers());
             service.withdraw(memberId);
             assertEquals("WITHDRAWN", queryString(
                 "SELECT member_status FROM members WHERE member_id = ?", memberId));
+            assertEquals("CANCELLED", queryString(
+                "SELECT topup_status FROM wallet_topups WHERE topup_id = ?", topupId));
         });
     }
 
@@ -414,8 +468,8 @@ class MemberWithdrawalServiceIntegrationTest {
         return qrId;
     }
 
-    private static void createTopup(long walletId, String providerStatus) {
-        insert("wallet_topups", "topup_id", Map.of(
+    private static long createTopup(long walletId, String providerStatus) {
+        return insert("wallet_topups", "topup_id", Map.of(
             "wallet_id", walletId,
             "source_currency_code", "KRW",
             "topup_status", "QUOTED",

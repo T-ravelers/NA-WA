@@ -29,6 +29,7 @@ import me.nawa.member.mapper.MemberWithdrawalMapper;
 import me.nawa.wallet.mapper.WalletLedgerMapper;
 import me.nawa.wallet.mapper.WalletMapper;
 import me.nawa.wallet.mapper.WalletTransferMapper;
+import me.nawa.wallet.service.TopupService;
 import me.nawa.wallet.service.WalletTransferService;
 import me.nawa.wallet.util.TransactionNumberGenerator;
 import org.apache.ibatis.session.SqlSessionFactory;
@@ -38,6 +39,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mockito;
 import org.mybatis.spring.SqlSessionFactoryBean;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.core.io.ClassPathResource;
@@ -136,7 +138,9 @@ class MemberWithdrawalDeadlockIntegrationTest {
                     defaultTransaction.executeWithoutResult(status -> super.eraseIdentity(memberId));
                 }
             };
-        withdrawalService = new MemberWithdrawalServiceImpl(withdrawalMapper, walletMapper, transactions);
+        // 이 테스트의 회원에게는 충전이 없어 Stripe 취소 단계가 할 일이 없다
+        withdrawalService = new MemberWithdrawalServiceImpl(
+            withdrawalMapper, walletMapper, transactions, Mockito.mock(TopupService.class));
         jdbcTemplate = new JdbcTemplate(dataSource);
     }
 
