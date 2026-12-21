@@ -326,8 +326,15 @@ describe('Design token ESLint rule', () => {
 describe('Design token rule wiring', () => {
   it('applies only to production TypeScript and Vue source', async () => {
     const projectEslint = new ESLint({ cwd: projectRoot })
-    const configFor = (relativeFilePath: string) =>
-      projectEslint.calculateConfigForFile(path.resolve(projectRoot, relativeFilePath))
+    const configFor = async (relativeFilePath: string) => {
+      const config = await projectEslint.calculateConfigForFile(
+        path.resolve(projectRoot, relativeFilePath),
+      )
+      if (config === undefined) {
+        throw new Error(`No ESLint config matched ${relativeFilePath}.`)
+      }
+      return config
+    }
 
     const productionTs = await configFor('src/shared/lib/money.ts')
     const productionVue = await configFor('src/shared/ui/AppTicket.vue')
