@@ -20,6 +20,7 @@ import me.nawa.member.domain.WithdrawalBlocker;
 import me.nawa.member.exception.MemberErrorCode;
 import me.nawa.member.mapper.MemberMapper;
 import me.nawa.member.mapper.MemberWithdrawalMapper;
+import me.nawa.notification.mapper.PushSubscriptionMapper;
 import me.nawa.wallet.mapper.WalletMapper;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.AfterAll;
@@ -55,6 +56,7 @@ class MemberWithdrawalServiceIntegrationTest {
     private static TransactionTemplate transactionTemplate;
     private static MemberWithdrawalService service;
     private static MemberMapper memberMapper;
+    private static PushSubscriptionMapper pushSubscriptionMapper;
 
     @BeforeAll
     static void setUpDatabase() throws Exception {
@@ -74,6 +76,7 @@ class MemberWithdrawalServiceIntegrationTest {
         sqlSessionFactory.getConfiguration().addMapper(MemberWithdrawalMapper.class);
         sqlSessionFactory.getConfiguration().addMapper(MemberMapper.class);
         sqlSessionFactory.getConfiguration().addMapper(WalletMapper.class);
+        sqlSessionFactory.getConfiguration().addMapper(PushSubscriptionMapper.class);
         SqlSessionTemplate sqlSessionTemplate = new SqlSessionTemplate(sqlSessionFactory);
 
         MemberWithdrawalMapper withdrawalMapper = sqlSessionTemplate.getMapper(MemberWithdrawalMapper.class);
@@ -85,6 +88,7 @@ class MemberWithdrawalServiceIntegrationTest {
             new MemberWithdrawalTransactions(withdrawalMapper, walletMapper)
         );
         memberMapper = sqlSessionTemplate.getMapper(MemberMapper.class);
+        pushSubscriptionMapper = sqlSessionTemplate.getMapper(PushSubscriptionMapper.class);
         // 1단계 closeWallet의 @Transactional(isolation = READ_COMMITTED)과 같은 조건이다
         transactionTemplate = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
         transactionTemplate.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -193,6 +197,23 @@ class MemberWithdrawalServiceIntegrationTest {
 
             assertEquals("WITHDRAWN", queryString(
                 "SELECT member_status FROM members WHERE member_id = ?", memberId));
+        });
+    }
+
+    @Test
+    void pushSubscription_isNotRecreatedAfterWithdrawal() {
+        inRollback(() -> {
+            long memberId = createMember();
+            createWallet(memberId, BigDecimal.ZERO);
+            String endpoint = "https://fcm.googleapis.com/fcm/send/" + UUID.randomUUID();
+            pushSubscriptionMapper.upsert(memberId, endpoint, "p256dh", "auth", "en");
+            assertEquals(1, count("SELECT COUNT(*) FROM push_subscriptions WHERE member_id = ?", memberId));
+
+            service.withdraw(memberId);
+            // 남은 access 토큰으로 앱이 다시 구독해도 들어가지 않는다
+            pushSubscriptionMapper.upsert(memberId, endpoint, "p256dh", "auth", "en");
+
+            assertEquals(0, count("SELECT COUNT(*) FROM push_subscriptions WHERE member_id = ?", memberId));
         });
     }
 

@@ -432,19 +432,31 @@ class SettlementMapperIntegrationTest {
     }
 
     /**
-     * 탈퇴한 회원은 새 정산의 구성원 후보에서 빠진다.
+     * 탈퇴한 회원과 지갑이 닫힌 회원은 새 정산의 구성원 후보에서 빠진다.
      *
      * 끝난 약속의 참가 행은 탈퇴 뒤에도 {@code ACTIVE}로 남는다. 후보에 남겨 두면 탈퇴 회원이
      * 새 정산의 지급자가 되고, 그 몫은 닫힌 지갑으로 갚을 수 없어 정산이 영영 끝나지 않는다(#256).
+     * 탈퇴는 지갑을 먼저 닫고 회원 상태는 다음 트랜잭션에서 바꾸므로, 그 사이에는 지갑 상태로 거른다.
      */
     @Test
-    void findActiveMembers_withdrawnMember_isNotACandidate() {
+    void findActiveMembers_withdrawingOrWithdrawnMember_isNotACandidate() {
         Fixture fixture = createFixture();
         long guestMemberId = 0L;
         long guestAppointmentMemberId = 0L;
+        long guestWalletOwnerId = 0L;
         try {
             guestMemberId = insert("members", "member_id", Map.of(
                 "display_name", "settlement-it-" + UUID.randomUUID()
+            ));
+            guestWalletOwnerId = insert("wallet_owners", "wallet_owner_id", Map.of(
+                "member_id", guestMemberId,
+                "owner_type", "MEMBER"
+            ));
+            long guestWalletId = insert("wallets", "wallet_id", Map.of(
+                "wallet_owner_id", guestWalletOwnerId,
+                "currency_code", "KRW",
+                "available_balance", BigDecimal.ZERO,
+                "wallet_status", "ACTIVE"
             ));
             guestAppointmentMemberId = insert("appointment_members", "appointment_member_id", Map.of(
                 "appointment_id", fixture.appointmentId(),
@@ -456,11 +468,16 @@ class SettlementMapperIntegrationTest {
             assertTrue(mapper.findActiveMembers(fixture.appointmentId()).stream()
                 .anyMatch(member -> member.getAppointmentMemberId() == guest));
 
+            // 탈퇴 1단계만 커밋된 상태: 회원은 ACTIVE, 지갑은 CLOSED
+            jdbcTemplate.update("UPDATE wallets SET wallet_status = 'CLOSED' WHERE wallet_id = ?", guestWalletId);
+            assertTrue(mapper.findActiveMembers(fixture.appointmentId()).stream()
+                .noneMatch(member -> member.getAppointmentMemberId() == guest));
+
+            jdbcTemplate.update("UPDATE wallets SET wallet_status = 'ACTIVE' WHERE wallet_id = ?", guestWalletId);
             jdbcTemplate.update(
                 "UPDATE members SET member_status = 'WITHDRAWN' WHERE member_id = ?",
                 guestMemberId
             );
-
             assertTrue(mapper.findActiveMembers(fixture.appointmentId()).stream()
                 .noneMatch(member -> member.getAppointmentMemberId() == guest));
         } finally {
@@ -468,6 +485,8 @@ class SettlementMapperIntegrationTest {
                 "DELETE FROM appointment_members WHERE appointment_member_id = ?",
                 guestAppointmentMemberId
             );
+            jdbcTemplate.update("DELETE FROM wallets WHERE wallet_owner_id = ?", guestWalletOwnerId);
+            jdbcTemplate.update("DELETE FROM wallet_owners WHERE wallet_owner_id = ?", guestWalletOwnerId);
             jdbcTemplate.update("DELETE FROM members WHERE member_id = ?", guestMemberId);
             deleteFixture(fixture);
         }

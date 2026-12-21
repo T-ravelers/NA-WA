@@ -267,6 +267,15 @@ class SettlementCreationConcurrencyIntegrationTest {
             "wallet_owner_id", walletOwnerId,
             "currency_code", "KRW"
         ));
+        // 정산 구성원 후보는 지갑이 ACTIVE인 회원만이다(#256). 가입하면 지갑이 생기므로 받는 사람에게도 둔다.
+        long payeeWalletOwnerId = insert("wallet_owners", "wallet_owner_id", Map.of(
+            "member_id", payeeMemberId,
+            "owner_type", "MEMBER"
+        ));
+        insert("wallets", "wallet_id", Map.of(
+            "wallet_owner_id", payeeWalletOwnerId,
+            "currency_code", "KRW"
+        ));
         long transferId = insert("wallet_transfers", "transfer_id", Map.of(
             "currency_code", "KRW",
             "initiator_member_id", payerMemberId,
@@ -320,6 +329,11 @@ class SettlementCreationConcurrencyIntegrationTest {
         jdbcTemplate.update("DELETE FROM wallet_ledger_entries WHERE ledger_entry_id = ?", fixture.ledgerEntryId());
         jdbcTemplate.update("DELETE FROM wallet_transfers WHERE transfer_id = ?", fixture.transferId());
         jdbcTemplate.update("DELETE FROM wallets WHERE wallet_id = ?", fixture.walletId());
+        jdbcTemplate.update(
+            "DELETE w FROM wallets w JOIN wallet_owners o ON o.wallet_owner_id = w.wallet_owner_id WHERE o.member_id = ?",
+            fixture.payeeMemberId()
+        );
+        jdbcTemplate.update("DELETE FROM wallet_owners WHERE member_id = ?", fixture.payeeMemberId());
         jdbcTemplate.update("DELETE FROM wallet_owners WHERE wallet_owner_id = ?", fixture.walletOwnerId());
         jdbcTemplate.update("DELETE FROM appointment_members WHERE appointment_id = ?", fixture.appointmentId());
         jdbcTemplate.update("DELETE FROM appointments WHERE appointment_id = ?", fixture.appointmentId());

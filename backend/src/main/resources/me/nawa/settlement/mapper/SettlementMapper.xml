@@ -189,8 +189,9 @@
         LIMIT 1
     </select>
 
-    <!-- 탈퇴 회원은 뺀다. 끝난 약속의 참가 행은 탈퇴 뒤에도 ACTIVE로 남는데, 후보로 두면
-         닫힌 지갑으로 갚을 수 없는 몫이 생겨 정산이 끝나지 않는다(#256). -->
+    <!-- 탈퇴 회원과 지갑이 ACTIVE가 아닌 회원은 뺀다. 끝난 약속의 참가 행은 탈퇴 뒤에도 ACTIVE로
+         남는데, 후보로 두면 닫힌 지갑으로 갚거나 받을 수 없는 몫이 생겨 정산이 끝나지 않는다(#256).
+         지갑 조건은 탈퇴가 지갑을 닫고(1단계) 회원을 WITHDRAWN으로 바꾸기(2단계) 전의 구간을 막는다. -->
     <select id="findActiveMembers" resultType="me.nawa.settlement.domain.SettlementMember">
         SELECT am.appointment_member_id, am.member_id
         FROM appointment_members am
@@ -199,6 +200,15 @@
           AND am.membership_status = 'ACTIVE'
           AND am.deleted_at IS NULL
           AND m.member_status &lt;&gt; 'WITHDRAWN'
+          AND EXISTS (
+              SELECT 1
+              FROM wallet_owners wo
+              JOIN wallets w ON w.wallet_owner_id = wo.wallet_owner_id
+              WHERE wo.member_id = am.member_id
+                AND wo.deleted_at IS NULL
+                AND w.deleted_at IS NULL
+                AND w.wallet_status = 'ACTIVE'
+          )
         ORDER BY am.appointment_member_id
     </select>
 

@@ -5,8 +5,8 @@ import me.nawa.member.domain.WithdrawalCheck;
 import org.apache.ibatis.annotations.Param;
 
 /**
- * 회원 탈퇴(#256)가 읽고 쓰는 SQL. 탈퇴는 한 트랜잭션에서 여러 도메인의 행을 함께 정리하므로
- * 그 문장을 한곳에 모은다. 잠금 순서는 {@code MemberWithdrawalServiceImpl}에 적었다.
+ * 회원 탈퇴(#256)가 읽고 쓰는 SQL. 탈퇴는 여러 도메인의 행을 함께 정리하므로 그 문장을 한곳에
+ * 모은다. 트랜잭션 구성과 잠금 순서는 {@code MemberWithdrawalTransactions}에 적었다.
  */
 public interface MemberWithdrawalMapper {
 

@@ -5,11 +5,20 @@
 
 <mapper namespace="me.nawa.notification.mapper.PushSubscriptionMapper">
 
+    <!--
+        ACTIVE 회원일 때만 넣는다. 탈퇴(#256)가 지운 구독이 남은 access 토큰으로 다시 생기면 그 기기
+        연결을 지운 의미가 없다. REPEATABLE READ에서 INSERT ... SELECT는 읽은 회원 행에 공유 잠금을
+        걸므로, 탈퇴가 회원 행을 쥐고 있으면 끝날 때까지 기다린 뒤 바뀐 상태로 판정한다.
+        넣지 않은 요청은 오류 없이 끝난다.
+    -->
     <insert id="upsert">
         INSERT INTO push_subscriptions
             (member_id, endpoint, p256dh, auth_secret, language_code)
-        VALUES
-            (#{memberId}, #{endpoint}, #{p256dh}, #{authSecret}, #{languageCode})
+        SELECT #{memberId}, #{endpoint}, #{p256dh}, #{authSecret}, #{languageCode}
+        FROM members
+        WHERE member_id = #{memberId}
+          AND member_status = 'ACTIVE'
+          AND deleted_at IS NULL
         ON DUPLICATE KEY UPDATE
             member_id = VALUES(member_id),
             p256dh = VALUES(p256dh),
