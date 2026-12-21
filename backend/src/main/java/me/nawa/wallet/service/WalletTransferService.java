@@ -39,7 +39,10 @@ public class WalletTransferService {
         Wallet payerWallet = requireWallet(payerMemberId);
         Wallet payeeWallet = requireWallet(payeeMemberId);
         return executeTransfer(
-            initiatorMemberId, payerWallet, payeeWallet, amount, "SETTLEMENT", memo
+            initiatorMemberId,
+            payerWallet, WalletErrorCode.SETTLEMENT_WALLET_NOT_ACTIVE,
+            payeeWallet, WalletErrorCode.SETTLEMENT_WALLET_NOT_ACTIVE,
+            amount, "SETTLEMENT", memo
         );
     }
 
@@ -61,7 +64,10 @@ public class WalletTransferService {
         Wallet payerWallet = requireWallet(payerMemberId);
         Wallet payeeWallet = requireSystemWallet(payeeSystemCode);
         return executeTransfer(
-            initiatorMemberId, payerWallet, payeeWallet, amount, transferType, memo
+            initiatorMemberId,
+            payerWallet, WalletErrorCode.SETTLEMENT_WALLET_NOT_ACTIVE,
+            payeeWallet, WalletErrorCode.WALLET_NOT_ACTIVE,
+            amount, transferType, memo
         );
     }
 
@@ -86,25 +92,30 @@ public class WalletTransferService {
         Wallet payerWallet = requireSystemWallet(payerSystemCode);
         Wallet payeeWallet = requireWallet(payeeMemberId);
         return executeTransfer(
-            initiatorMemberId, payerWallet, payeeWallet, amount, transferType, memo
+            initiatorMemberId,
+            payerWallet, WalletErrorCode.WALLET_NOT_ACTIVE,
+            payeeWallet, WalletErrorCode.SETTLEMENT_WALLET_NOT_ACTIVE,
+            amount, transferType, memo
         );
     }
 
     // 지갑의 존재·활성 상태를 확인한 뒤, wallet_id 오름차순으로 잠그고 이체를 실행한다.
     // 반대 방향 이체가 동시에 들어와도 교착 상태가 나지 않게 하는 순서다.
+    // 잠그기 전 확인은 잠그지 않는 조회라서, 그 사이에 지갑이 닫히거나 지워질 수 있다(회원 탈퇴 #256).
+    // 그래서 잠근 행으로 상태를 다시 보고, 잠그기 전 확인과 같은 오류 코드로 실패한다.
     private long executeTransfer(
         Long initiatorMemberId,
         Wallet payerWallet,
+        WalletErrorCode payerInactive,
         Wallet payeeWallet,
+        WalletErrorCode payeeInactive,
         BigDecimal amount,
         String transferType,
         String memo
     ) {
         Wallet[] locked = lockInOrder(payerWallet, payeeWallet);
-        Wallet lockedPayer = locked[0].getWalletId().equals(payerWallet.getWalletId())
-            ? locked[0] : locked[1];
-        Wallet lockedPayee = locked[0].getWalletId().equals(payeeWallet.getWalletId())
-            ? locked[0] : locked[1];
+        Wallet lockedPayer = requireLockedActive(locked[0], payerInactive);
+        Wallet lockedPayee = requireLockedActive(locked[1], payeeInactive);
 
         if (lockedPayer.getAvailableBalance().compareTo(amount) < 0) {
             throw new BusinessException(WalletErrorCode.INSUFFICIENT_BALANCE);
@@ -150,16 +161,23 @@ public class WalletTransferService {
         return wallet;
     }
 
+    // {잠근 송금인 지갑, 잠근 수취인 지갑}을 돌려준다. 잠금 조회는 지워진 지갑을 거르므로
+    // 원소가 null일 수 있다.
     private Wallet[] lockInOrder(Wallet payer, Wallet payee) {
         if (payer.getWalletId() < payee.getWalletId()) {
-            return new Wallet[] {
-                walletMapper.findByWalletIdForUpdate(payer.getWalletId()),
-                walletMapper.findByWalletIdForUpdate(payee.getWalletId())
-            };
+            Wallet lockedPayer = walletMapper.findByWalletIdForUpdate(payer.getWalletId());
+            Wallet lockedPayee = walletMapper.findByWalletIdForUpdate(payee.getWalletId());
+            return new Wallet[] {lockedPayer, lockedPayee};
         }
-        return new Wallet[] {
-            walletMapper.findByWalletIdForUpdate(payee.getWalletId()),
-            walletMapper.findByWalletIdForUpdate(payer.getWalletId())
-        };
+        Wallet lockedPayee = walletMapper.findByWalletIdForUpdate(payee.getWalletId());
+        Wallet lockedPayer = walletMapper.findByWalletIdForUpdate(payer.getWalletId());
+        return new Wallet[] {lockedPayer, lockedPayee};
+    }
+
+    private static Wallet requireLockedActive(Wallet locked, WalletErrorCode inactive) {
+        if (locked == null || !"ACTIVE".equals(locked.getWalletStatus())) {
+            throw new BusinessException(inactive);
+        }
+        return locked;
     }
 }
