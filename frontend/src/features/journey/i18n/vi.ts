@@ -163,6 +163,7 @@ export default {
       'JOURNEY-009': 'Một số mục lịch trình nằm ngoài khoảng ngày đã chọn.',
       'JOURNEY-010': 'Mục lịch trình này không còn tồn tại.',
       'JOURNEY-011': 'Bạn cần chuyển giao hoặc đóng cuộc hẹn mình đang làm chủ nhóm trước.',
+      'JOURNEY-013': 'Bạn đã có một hành trình khác trong khoảng ngày này.',
     },
   },
 }

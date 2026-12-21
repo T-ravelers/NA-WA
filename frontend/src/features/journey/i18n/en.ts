@@ -161,6 +161,7 @@ export default {
       'JOURNEY-010': 'This itinerary item no longer exists.',
       'JOURNEY-011': 'A hosted appointment must be transferred or closed first.',
       'JOURNEY-012': 'That date falls outside this event’s run dates.',
+      'JOURNEY-013': 'You already have a journey on these dates.',
     },
   },
 }

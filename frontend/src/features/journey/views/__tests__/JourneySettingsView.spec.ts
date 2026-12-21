@@ -141,6 +141,23 @@ describe('JourneySettingsView', () => {
     expect(save?.attributes('disabled')).toBeDefined()
   })
 
+  it('explains the rejection when new dates overlap another journey', async () => {
+    updateJourney.mockRejectedValue(new NormalizedApiError('JOURNEY-013', 409, 'date overlap'))
+    const { wrapper, router } = await mountView()
+    wrapper.getComponent(JourneyDateRangePicker).vm.$emit('update:endDate', '2026-08-14')
+    await wrapper.vm.$nextTick()
+
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(updateJourney).toHaveBeenCalledWith(
+      7,
+      expect.objectContaining({ endDate: '2026-08-14' }),
+    )
+    expect(wrapper.text()).toContain('You already have a journey on these dates.')
+    expect(router.currentRoute.value.name).not.toBe('journey-detail')
+  })
+
   it('turns the server host conflict into the blocked delete dialog', async () => {
     deleteJourney.mockRejectedValue(new NormalizedApiError('JOURNEY-011', 409, 'host conflict'))
     const { wrapper } = await mountView()
