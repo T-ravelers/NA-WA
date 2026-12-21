@@ -245,7 +245,7 @@ class AppointmentMapperIntegrationTest {
     /**
      * 같은 여정에서 내가 자리를 잡은 약속과 시간이 겹치는지 본다(#410). 구간은
      * [시작, 끝)이라 끝과 시작이 같은 시각이면 겹치지 않는다. 나간 참여, 취소된 약속,
-     * 다른 여정의 약속은 보지 않는다.
+     * 다른 여정의 약속, 삭제된 약속·참여는 보지 않는다.
      */
     @Test
     void existsOverlappingAppointmentInTrip_halfOpenAndScopedToHeldSeatsInTrip() {
@@ -274,6 +274,21 @@ class AppointmentMapperIntegrationTest {
             insertMembership(insertAppointment(
                     itemId, memberId, "RECRUITING", day.plusHours(13)),
                     memberId, otherTripId, "ACTIVE");
+            // 22~24시 약속 삭제됨, 5~7시 참여 삭제됨
+            long deletedAppointmentId = insertAppointment(
+                    itemId, memberId, "RECRUITING", day.plusHours(22));
+            insertMembership(deletedAppointmentId, memberId, tripId, "ACTIVE");
+            jdbcTemplate.update(
+                    "UPDATE appointments SET deleted_at = CURRENT_TIMESTAMP "
+                            + "WHERE appointment_id = ?",
+                    deletedAppointmentId);
+            long deletedMembershipAppointmentId = insertAppointment(
+                    itemId, memberId, "RECRUITING", day.plusHours(5));
+            insertMembership(deletedMembershipAppointmentId, memberId, tripId, "ACTIVE");
+            jdbcTemplate.update(
+                    "UPDATE appointment_members SET deleted_at = CURRENT_TIMESTAMP "
+                            + "WHERE appointment_id = ?",
+                    deletedMembershipAppointmentId);
 
             assertTrue(overlaps(memberId, tripId, day, 11, 13));
             assertTrue(overlaps(memberId, tripId, day, 9, 11));
@@ -281,10 +296,15 @@ class AppointmentMapperIntegrationTest {
             // 끝과 시작이 붙으면 겹치지 않는다.
             assertFalse(overlaps(memberId, tripId, day, 12, 14));
             assertFalse(overlaps(memberId, tripId, day, 9, 10));
-            // 나간 참여, 취소된 약속, 다른 여정의 약속은 보지 않는다.
+            // 나간 참여, 취소된 약속은 보지 않는다.
             assertFalse(overlaps(memberId, tripId, day, 20, 22));
             assertFalse(overlaps(memberId, tripId, day, 7, 9));
+            // 다른 여정의 약속은 그 여정에서만 보인다.
+            assertFalse(overlaps(memberId, tripId, day, 13, 14));
             assertTrue(overlaps(memberId, otherTripId, day, 13, 14));
+            // 삭제된 약속과 삭제된 참여는 보지 않는다.
+            assertFalse(overlaps(memberId, tripId, day, 22, 23));
+            assertFalse(overlaps(memberId, tripId, day, 5, 7));
         });
     }
 
