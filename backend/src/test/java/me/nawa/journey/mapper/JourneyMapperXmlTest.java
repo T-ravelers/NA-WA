@@ -49,6 +49,12 @@ class JourneyMapperXmlTest {
             namespace + "hasJourneyItemsOutsideRange"
         ));
         assertTrue(configuration.hasStatement(
+            namespace + "findMemberIdForUpdate"
+        ));
+        assertTrue(configuration.hasStatement(
+            namespace + "existsOverlappingJourney"
+        ));
+        assertTrue(configuration.hasStatement(
             namespace + "softDeleteRegionsByTripId"
         ));
         assertTrue(configuration.hasStatement(

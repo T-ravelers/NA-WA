@@ -232,6 +232,27 @@
         )
     </select>
 
+    <select id="findMemberIdForUpdate" resultType="long">
+        SELECT member_id
+        FROM members
+        WHERE member_id = #{memberId}
+        FOR UPDATE
+    </select>
+
+    <select id="existsOverlappingJourney" resultType="boolean">
+        SELECT EXISTS(
+            SELECT 1
+            FROM trips
+            WHERE member_id = #{memberId}
+              AND deleted_at IS NULL
+              <if test="excludeTripId != null">
+              AND trip_id &lt;&gt; #{excludeTripId}
+              </if>
+              AND start_date &lt;= #{endDate}
+              AND end_date &gt;= #{startDate}
+        )
+    </select>
+
     <select id="findRegionsByTripId" resultType="me.nawa.journey.domain.TripRegion">
         SELECT
             trip_id,

@@ -37,6 +37,19 @@ public interface JourneyMapper {
         @Param("endDate") LocalDate endDate
     );
 
+    // 같은 회원의 여정 생성·기간 수정을 한 번에 하나씩 처리하려고 회원 행을 잠근다.
+    // 겹침 확인만으로는 동시에 들어온 두 요청이 서로의 새 여정을 보지 못해 둘 다 통과한다.
+    Long findMemberIdForUpdate(@Param("memberId") Long memberId);
+
+    // 기간이 하루라도 겹치는 다른 여정이 있는지 본다. 경계일이 같아도 겹침이다.
+    // excludeTripId는 기간 수정 때 자기 자신을 빼려고 쓰며, 생성 때는 null이다.
+    boolean existsOverlappingJourney(
+        @Param("memberId") Long memberId,
+        @Param("startDate") LocalDate startDate,
+        @Param("endDate") LocalDate endDate,
+        @Param("excludeTripId") Long excludeTripId
+    );
+
     int softDeleteRegionsByTripId(@Param("tripId") Long tripId);
 
     List<TripRegion> findRegionsByTripId(@Param("tripId") Long tripId);
