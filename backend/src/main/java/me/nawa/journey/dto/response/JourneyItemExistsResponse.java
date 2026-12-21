@@ -19,8 +19,8 @@ public class JourneyItemExistsResponse {
     private boolean exists;
 
     @ApiModelProperty(
-        value = "그 자리에 다른 약속이 이미 걸려 있는지 여부. 담아만 둔 자리는 "
-            + "약속 항목으로 승격되므로 exists가 true여도 이 값은 false일 수 있다",
+        value = "그 자리에 약속 카드가 있는지 여부. 담아만 둔 카드는 세지 않으므로 "
+            + "exists가 true여도 이 값은 false일 수 있다. 약속 생성의 거절 조건이 아니다",
         example = "false"
     )
     private boolean appointmentLinked;

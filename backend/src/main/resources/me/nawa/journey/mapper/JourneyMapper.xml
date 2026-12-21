@@ -472,9 +472,9 @@
     </insert>
 
     <!--
-        (trip_id, item_id, visit_date)는 살아 있는 행에 대해 UNIQUE다(V17). 참여자가
-        "Add to journey"로 이미 담아 둔 자리에 약속이 겹칠 수 있어, 새 행을 넣기 전에
-        그 행을 잠그고 가져온다.
+        (trip_id, item_id, visit_date)는 살아 있는 담기 카드에 대해 UNIQUE다(V25).
+        참여자가 "Add to journey"로 이미 담아 둔 자리면 새 약속 카드를 넣지 않고 그
+        담기 카드를 올린다. 그래서 새 행을 넣기 전에 담기 카드만 잠그고 가져온다.
     -->
     <select id="findAddedJourneyItemByItemAndDateForUpdate"
             resultType="me.nawa.journey.domain.JourneyItem">

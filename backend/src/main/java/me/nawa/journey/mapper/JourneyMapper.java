@@ -69,9 +69,8 @@ public interface JourneyMapper {
         @Param("visitDate") LocalDate visitDate
     );
 
-    // 같은 자리에 약속이 이미 걸려 있는지만 본다. 담아만 둔 자리는 약속 항목으로
-    // 승격되므로 약속 생성을 막지 않는다 — existsJourneyItem으로 대신 판단하면
-    // 담아 둔 장소로는 약속을 만들 수 없게 된다.
+    // 같은 자리에 약속 카드가 있는지만 본다. 담아만 둔 카드는 세지 않는다. 안내용이며
+    // 약속 생성의 거절 조건이 아니다 — 같은 자리에 약속 카드는 여러 장일 수 있다(V25).
     boolean existsAppointmentJourneyItem(
         @Param("tripId") Long tripId,
         @Param("itemId") Long itemId,
