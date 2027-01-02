@@ -4,6 +4,8 @@
 [부하 테스트 시나리오](https://app.notion.com/p/3c05ae760887812cb6fbdcac028e2b5c)에 있습니다.
 여기에는 **실행 절차만** 둡니다.
 
+미납 리마인더의 후보 조회 SQL만 재는 도구는 k6 스택과 별개이고 [reminder-read/](./reminder-read/README.md)에 있습니다.
+
 ## 구조
 
 SUT와 Docker 내부를 읽어야 하는 수집기만 Docker에 넣고, 부하 발생기와 저장·시각화

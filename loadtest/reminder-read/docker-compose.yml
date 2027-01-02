@@ -1,0 +1,28 @@
+# 리마인더 후보 조회 측정용 일회용 MySQL. 팀이 쓰는 DB나 loadtest/의 다른 스택과 섞이지 않게
+# 프로젝트 이름과 볼륨을 따로 둔다. 데이터는 볼륨에 남고 `docker compose down -v`로 지운다.
+name: nawa-reminder-read
+services:
+  mysql:
+    image: mysql:8.4
+    ports:
+      - "127.0.0.1:33611:3306"
+    environment:
+      # 내 컴퓨터에서만 여는 일회용 DB라 값을 그대로 둔다.
+      MYSQL_ROOT_PASSWORD: perf
+    command:
+      - --default-time-zone=+09:00
+      # 시드를 빨리 넣기 위한 설정. 측정용 DB라 내구성은 필요 없다.
+      - --disable-log-bin
+      - --innodb-flush-log-at-trx-commit=2
+      - --innodb-redo-log-capacity=2147483648
+      # 1000만 건에서 이 조회가 읽는 테이블이 메모리에 대부분 올라가게 한다.
+      - --innodb-buffer-pool-size=3221225472
+      - --cte-max-recursion-depth=10000000
+    volumes:
+      - data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-pperf"]
+      interval: 3s
+      retries: 60
+volumes:
+  data:
